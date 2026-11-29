@@ -1,7 +1,9 @@
 name: Full Pipeline
 
 # Every combination of the feature sets, the emitted clients and the audit: every three days, and
-# whenever it is started by hand. A change is held to the gate of `ci.yml`.
+# whenever it is started by hand. A change is held to the gate of `ci.yml`. `just lint-sets` and
+# `just test-sets` each run in a job of their own, beside the other checks, so that no job reaches
+# GitHub's six-hour limit for one job.
 on:
   schedule:
     - cron: '0 6 */3 * *'
@@ -17,6 +19,13 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      check: ${{ steps.check.outcome }}
+      test-basic: ${{ steps.test-basic.outcome }}
+      typecheck-ts: ${{ steps.typecheck-ts.outcome }}
+      lint-slow: ${{ steps.lint-slow.outcome }}
+      test-emitted: ${{ steps.test-emitted.outcome }}
+      audit: ${{ steps.audit.outcome }}
 
     steps:
     - name: Checkout code
@@ -86,14 +95,6 @@ jobs:
         echo "🔍 Running code checks..."
         just check
 
-    - name: Run lint across all feature combinations
-      id: lint-all
-      env:
-        RUSTUP_TOOLCHAIN: beta
-      run: |
-        echo "🧹 Linting every combination of the feature sets..."
-        just lint-sets
-
     - name: Run basic tests
       id: test-basic
       env:
@@ -101,14 +102,6 @@ jobs:
       run: |
         echo "🧪 Running basic tests..."
         cargo test --verbose
-
-    - name: Run extensive tests
-      id: test-extensive
-      env:
-        RUSTUP_TOOLCHAIN: beta
-      run: |
-        echo "🚀 Testing every combination of the feature sets..."
-        just test-sets
 
     - name: Type-check the emitted TypeScript
       id: typecheck-ts
@@ -142,8 +135,113 @@ jobs:
         echo "🛡️ Running security audit..."
         just audit
 
+  lint-sets:
+    runs-on: ubuntu-latest
+    outputs:
+      lint-all: ${{ steps.lint-all.outcome }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Rust
+      uses: actions-rust-lang/setup-rust-toolchain@v1
+      with:
+        toolchain: beta
+        components: clippy, rustfmt
+        rustflags: ""
+
+    - name: Install just and cargo-hack
+      uses: taiki-e/install-action@v2
+      with:
+        tool: just,cargo-hack
+
+    - name: Cache cargo registry
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+          bson3/target
+        key: ${{ runner.os }}-cargo-lint-sets-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-lint-sets-
+
+    - name: Run lint across all feature combinations
+      id: lint-all
+      env:
+        RUSTUP_TOOLCHAIN: beta
+      run: |
+        echo "🧹 Linting every combination of the feature sets..."
+        just lint-sets
+
+  test-sets:
+    runs-on: ubuntu-latest
+    outputs:
+      test-extensive: ${{ steps.test-extensive.outcome }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Rust
+      uses: actions-rust-lang/setup-rust-toolchain@v1
+      with:
+        toolchain: beta
+        rustflags: ""
+
+    - name: Install just and cargo-hack
+      uses: taiki-e/install-action@v2
+      with:
+        tool: just,cargo-hack
+
+    - name: Cache cargo registry
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+          bson3/target
+        key: ${{ runner.os }}-cargo-test-sets-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-test-sets-
+
+    # The emitted-client groups inside the tests stand down when their toolchain is missing, so this
+    # job installs the same toolchains as the `test` job.
+    - name: Setup Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: 24
+
+    - name: Setup Dart
+      uses: dart-lang/setup-dart@v1
+
+    - name: Install zod, ws and tsc for the emitted TypeScript
+      run: |
+        npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/node" zod@4.6.5 ws@8.21.3 typescript@5.9.3
+        echo "TIXSCHEMA_NODE_MODULES=$RUNNER_TEMP/node" >> "$GITHUB_ENV"
+        echo "TIXSCHEMA_TSC=$RUNNER_TEMP/node/node_modules/.bin/tsc" >> "$GITHUB_ENV"
+
+    - name: Install the Kotlin jars the emitted Kotlin compiles against
+      run: just kotlin-libs
+
+    - name: Run extensive tests
+      id: test-extensive
+      env:
+        RUSTUP_TOOLCHAIN: beta
+      run: |
+        echo "🚀 Testing every combination of the feature sets..."
+        just test-sets
+
+  notify:
+    runs-on: ubuntu-latest
+    needs: [test, lint-sets, test-sets]
+    if: always()
+
+    steps:
     - name: Send Discord notification
-      if: always()
       # All GitHub context is passed via env, never interpolated into the script body, so a commit
       # message cannot break the JSON or inject shell. jq assembles the payload.
       env:
@@ -161,16 +259,28 @@ jobs:
         SERVER_URL: ${{ github.server_url }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         TIMESTAMP: ${{ github.event.head_commit.timestamp }}
-        CHK: ${{ steps.check.outcome }}
-        LALL: ${{ steps.lint-all.outcome }}
-        TBASIC: ${{ steps.test-basic.outcome }}
-        TEXT: ${{ steps.test-extensive.outcome }}
-        TSC: ${{ steps.typecheck-ts.outcome }}
-        LSLOW: ${{ steps.lint-slow.outcome }}
-        EMIT: ${{ steps.test-emitted.outcome }}
-        AUDIT: ${{ steps.audit.outcome }}
-        JOB: ${{ job.status }}
+        CHK: ${{ needs.test.outputs.check }}
+        LALL: ${{ needs.lint-sets.outputs.lint-all }}
+        TBASIC: ${{ needs.test.outputs.test-basic }}
+        TEXT: ${{ needs.test-sets.outputs.test-extensive }}
+        TSC: ${{ needs.test.outputs.typecheck-ts }}
+        LSLOW: ${{ needs.test.outputs.lint-slow }}
+        EMIT: ${{ needs.test.outputs.test-emitted }}
+        AUDIT: ${{ needs.test.outputs.audit }}
+        TEST_RESULT: ${{ needs.test.result }}
+        LSETS_RESULT: ${{ needs.lint-sets.result }}
+        TSETS_RESULT: ${{ needs.test-sets.result }}
       run: |
+        # The run's state comes from the three jobs' results, so a job cut off at the time limit
+        # reads as cancelled whatever its outputs hold.
+        JOB="success"
+        for RESULT in "$TEST_RESULT" "$LSETS_RESULT" "$TSETS_RESULT"; do
+          if [[ "$RESULT" == "cancelled" ]]; then JOB="cancelled"; break; fi
+          if [[ "$RESULT" != "success" ]]; then JOB="$RESULT"; fi
+        done
+        if [[ -z "$LALL" && "$LSETS_RESULT" == "cancelled" ]]; then LALL="cancelled"; fi
+        if [[ -z "$TEXT" && "$TSETS_RESULT" == "cancelled" ]]; then TEXT="cancelled"; fi
+
         # Validate repository to prevent forks from sending notifications
         if [[ "$REPO" != "eburgos/tixschema" && "$REPO" != "tixena/tixschema" ]]; then
           echo "⏭️ Skipping Discord notification (repository is $REPO, a fork)"
