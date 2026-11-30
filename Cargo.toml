@@ -129,8 +129,8 @@ required-features = ["mongodb"]
 default = ["web", "jiff"]
 
 # Feature sets: the four surfaces a consumer picks from. Every plain feature below belongs to
-# one of them, except chrono and jiff, which the powerset of the sets takes as they are, never
-# together. CI tests the powerset of the sets rather than of the plain features.
+# one of them, except chrono and jiff, which belong to none and are never on together. CI tests
+# the powerset of the sets rather than of the plain features.
 web = ["zod", "typescript"]
 mobile = ["dart", "swift", "kotlin"]
 mongo = ["mongodb", "indexmap", "arky"]
