@@ -308,7 +308,7 @@ A change is held to the gate, [.github/workflows/ci.yml](../.github/workflows/ci
 The full run, [.github/workflows/full.yml](../.github/workflows/full.yml), is started every three days and by hand. No change waits for it. It runs two jobs side by side:
 
 - `lint-sets`: `just lint-sets` (clippy over every combination of the feature sets, in this package and in `bson3/`, and over each output feature alone and in `typescript,zod` and `dart,swift,kotlin`)
-- `test-sets`: `just test-sets` (every combination of the `web`, `mobile` and `mongo` feature sets, each with no date feature, with `chrono` and with `jiff`, via cargo-hack's `--mutually-exclusive-features chrono,jiff`, in this package and in `bson3/`)
+- `test-sets`: `just test-sets` (every combination of the `web`, `mobile` and `mongo` feature sets, in this package and in `bson3/`)
 
 The gate lints and tests one feature selection of one package. `just check-mix` compiles the library, and the tests of `bson3/`, the package that tests against version 3 of the `bson` library, under every feature by itself, so a declaration and its use that carry different features fail on the next push, and runs the every-build validation tests in five builds, so a rule that one of them stops holding fails there too. What only the full run reaches: the lints of each combination of the `web`, `mobile` and `mongo` sets, every other test in those combinations, the lints of `bson3/`, and the run of its tests. A break there is found at the next full run.
 

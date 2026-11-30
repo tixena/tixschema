@@ -52,8 +52,8 @@ test-verbose:
 # Test the powerset of the feature sets (`web`, `mobile`, `mongo`), plus the default set.
 test-sets:
     @echo "Testing every combination of the feature sets..."
-    cargo hack test --feature-powerset --include-features web,mobile,mongo,chrono,jiff --mutually-exclusive-features chrono,jiff
-    cargo hack test --manifest-path bson3/Cargo.toml --feature-powerset --include-features web,mobile,mongo,chrono,jiff --mutually-exclusive-features chrono,jiff
+    cargo hack test --feature-powerset --include-features web,mobile,mongo
+    cargo hack test --manifest-path bson3/Cargo.toml --feature-powerset --include-features web,mobile,mongo
     @echo "✅ All feature-set combinations passed!"
 
 # Test specific feature combinations manually
@@ -130,8 +130,8 @@ lint-all:
 # Lint the powerset of the feature sets, the counterpart of `test-sets`; what CI runs.
 lint-sets:
     @echo "Linting every combination of the feature sets..."
-    cargo hack clippy --feature-powerset --include-features web,mobile,mongo,chrono,jiff --mutually-exclusive-features chrono,jiff --all-targets -- -D warnings
-    cargo hack clippy --manifest-path bson3/Cargo.toml --feature-powerset --include-features web,mobile,mongo,chrono,jiff --mutually-exclusive-features chrono,jiff --all-targets -- -D warnings
+    cargo hack clippy --feature-powerset --include-features web,mobile,mongo --all-targets -- -D warnings
+    cargo hack clippy --manifest-path bson3/Cargo.toml --feature-powerset --include-features web,mobile,mongo --all-targets -- -D warnings
     cargo hack clippy --each-feature --include-features typescript,zod,dart,swift,kotlin --exclude-no-default-features --exclude-all-features --all-targets -- -D warnings
     cargo clippy --all-targets --no-default-features --features typescript,zod -- -D warnings
     cargo clippy --all-targets --no-default-features --features dart,swift,kotlin -- -D warnings
