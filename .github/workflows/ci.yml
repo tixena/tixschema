@@ -2,7 +2,7 @@ name: CI Pipeline
 
 # The gate a change is held to: every feature on, one lint and one test run on beta, then
 # `just check-mix` on beta.
-# The feature sets, the emitted clients' own run and the audit are in `full.yml`.
+# The feature sets are in `full.yml`.
 on:
   push:
     branches: [ master ]
