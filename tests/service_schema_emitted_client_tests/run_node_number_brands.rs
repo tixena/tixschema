@@ -89,7 +89,7 @@ async function main() {
     (route) => [route.method, route.path, route.operation],
   );
   console.log(JSON.stringify({ sent, kinds, answered, routes }, (_, value) => typeof value === "bigint" ? `${value}n` : value));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

@@ -130,7 +130,7 @@ async function main() {
   for (const frame of FRAMES) framed.deliver(frame);
   await settled;
   console.log(JSON.stringify({ written, read, replies }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "##;

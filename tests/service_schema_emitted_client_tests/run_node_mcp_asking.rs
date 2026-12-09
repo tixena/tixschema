@@ -132,7 +132,7 @@ async function main() {
     calls[name] = [...reached];
   }
   console.log(JSON.stringify({ answers, reached: calls }));
-  process.exit(0);
+  process.stdout.write('', () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 ";
@@ -199,7 +199,7 @@ async function main() {
     outcomes[label] = outcome(await calls[label]());
   }
   console.log(JSON.stringify({ outcomes, seen }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

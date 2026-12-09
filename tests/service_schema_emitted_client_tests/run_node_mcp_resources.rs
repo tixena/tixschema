@@ -114,7 +114,7 @@ async function main() {
     bare: await answers((text) => aloneBare(text, () => ({}), host.writer, host.inFlight)),
     http,
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "##;
@@ -149,7 +149,7 @@ async function main() {
     alone: await answers((text) => alone(text, () => ({}), host.writer, host.inFlight)),
     endpoint: await answers(served),
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

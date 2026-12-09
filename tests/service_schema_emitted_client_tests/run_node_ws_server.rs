@@ -91,7 +91,7 @@ async function main() {
   const connectionsAfterClose = server.connections().length;
   wss.close();
   console.log(JSON.stringify({ window: windowResult, connectionsWhileOpen, connectionsEmptiedAfterClose, connectionsAfterClose }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -116,7 +116,7 @@ async function main() {
   await onceEvent(rawSocket, "close");
   wss.close();
   console.log(JSON.stringify({ received }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -165,7 +165,7 @@ async function main() {
   await onceEvent(busy, "close");
   wss.close();
   console.log(JSON.stringify({ pingAtMs, silentClosedAtMs, busyPingsReceived, busyStillOpen }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -209,7 +209,7 @@ async function main() {
     handlerSawAborted: lastHandlerSawAborted,
     sendCallsAfterAbort: sendCallsAfterHandler - sendCallsAtAbort,
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -240,7 +240,7 @@ async function main() {
   console.log(JSON.stringify({
     bothConnectionsCounted, connectionsBefore, connectionsEmptiedAfterCloseAll, connectionsAfter,
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -279,7 +279,7 @@ async function main() {
   console.log(JSON.stringify({
     connectionCounted, threw, onSocketErrorCalls, connectionsEmptiedAfterError, connectionsAfter,
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -320,7 +320,7 @@ function main() {
   console.log(JSON.stringify({
     connectionsAfterAccept, connectionsAfterClose, acceptMs, closeMs, heapGrowthBytes: after - before,
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main();
 "#;
@@ -357,7 +357,7 @@ async function main() {
   const answered = replies;
   detach();
   console.log(JSON.stringify({ allInTime, answered }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -440,7 +440,7 @@ async function main() {
     connectionsAfterClose, sharedDetached,
     shareAfterCloseThrew, shareAfterCloseMessage,
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -471,7 +471,7 @@ async function main() {
     hasValueKey: "value" in result,
     valueIsUndefined: result.value === undefined,
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

@@ -73,7 +73,7 @@ async function main() {
   const probeArrived = await until(() => probes.length > 0);
   probing.close();
   console.log(JSON.stringify({ sent, probeArrived, ping: probes[0] }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -92,7 +92,7 @@ async function main() {
   const results = [];
   for (const [label, tenant, trace] of CALLS) results.push(described(await client.stamp(label, tenant, trace)));
   console.log(JSON.stringify(results));
-  process.exit(0);
+  process.stdout.write('', () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 ";
@@ -125,7 +125,7 @@ async function main() {
   for (const frame of FRAMES) socket.deliver(frame);
   await settled;
   console.log(JSON.stringify({ written, marked, faults }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -150,7 +150,7 @@ async function main() {
   }
   await client.mark("m", "acme");
   console.log(JSON.stringify({ carried, results }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

@@ -62,7 +62,7 @@ async function main() {
     alone: await answers((text) => alone(text, () => ({}), host.writer, host.inFlight)),
     http,
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "##;

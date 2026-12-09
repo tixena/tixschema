@@ -116,7 +116,7 @@ async function main() {
     answers.push({ method, reply: reply === undefined ? null : reply });
   }
   console.log(JSON.stringify(answers));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -141,7 +141,7 @@ async function main() {
     arguments: { documentId: "doc-1", reader: "boom" },
   });
   console.log(JSON.stringify({ faults, heard, printed, replying, routed, silent }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -182,7 +182,7 @@ async function main() {
     answers.push({ method, status: response.status, headers: response.headers, body: new TextDecoder().decode(response.body) });
   }
   console.log(JSON.stringify(answers));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -234,7 +234,7 @@ async function main() {
   }
   const scopes = input.queries.map(([method, name]) => documentServiceMcpScopes(method, name ?? undefined));
   console.log(JSON.stringify({ answers, scopes }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -268,7 +268,7 @@ async function main() {
     sharedMessage = String(thrown.message);
   }
   console.log(JSON.stringify({ replies, sharedMessage }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -441,7 +441,7 @@ async function main() {
     oneWay: (await round.touchDocument({ documentId: "doc-1", reader: "reviewer-7" })) ?? "void",
   };
   console.log(JSON.stringify({ outcomes, seen }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -600,7 +600,7 @@ async function main() {
     streams.plain = { returned: answered !== undefined, seen: stream.seen.slice(), status: answered.status };
   }
   console.log(JSON.stringify({ written: host.written, observed, failed: gone, http, streams }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

@@ -130,7 +130,7 @@ async function main() {
     served.push(await dispatch(text, () => ({}), async () => {}, new CarillonMcpServiceMcpInFlight()));
   }
   console.log(JSON.stringify(served));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

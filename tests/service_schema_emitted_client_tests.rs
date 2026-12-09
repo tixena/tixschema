@@ -66,6 +66,10 @@ mod stamp_ws_rpc_client;
 mod run_node;
 
 #[cfg(test)]
+#[path = "service_schema_emitted_client_tests/run_node_whole_output.rs"]
+mod run_node_whole_output;
+
+#[cfg(test)]
 #[path = "service_schema_emitted_client_tests/run_node_ws_headers.rs"]
 mod run_node_ws_headers;
 
