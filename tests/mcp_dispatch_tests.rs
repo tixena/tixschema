@@ -58,6 +58,10 @@ mod group_client_tests;
 mod group_tests;
 
 #[cfg(test)]
+#[path = "mcp_dispatch_tests/memory_tests.rs"]
+mod memory_tests;
+
+#[cfg(test)]
 #[path = "mcp_dispatch_tests/prompt_tests.rs"]
 mod prompt_tests;
 
