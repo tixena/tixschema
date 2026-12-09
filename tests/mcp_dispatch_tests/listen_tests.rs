@@ -209,10 +209,15 @@ fn a_list_change_is_written_where_the_client_asked_for_it() {
 }
 
 #[test]
-fn the_tool_list_and_the_prompt_list_are_never_acknowledged() {
+fn the_tool_list_and_the_prompt_list_are_never_acknowledged_where_no_group_is_declared() {
     let asked = listen(&json!({ "toolsListChanged": true, "promptsListChanged": true }));
     let lines = Lines::default();
-    listened(&asked, vec![McpChange::ResourcesListChanged], &lines).unwrap();
+    listened(
+        &asked,
+        vec![McpChange::ToolsListChanged, McpChange::ResourcesListChanged],
+        &lines,
+    )
+    .unwrap();
     assert_eq!(written(&lines), vec![acknowledgment(&json!({}))]);
 }
 

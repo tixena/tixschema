@@ -83,6 +83,7 @@ macro_rules! rust_listens_alike {
         let script = || {
             ::alloc::collections::VecDeque::from([
                 $module::McpChange::ResourcesListChanged,
+                $module::McpChange::ToolsListChanged,
                 $module::McpChange::ResourceUpdated {
                     uri: "library://covers/book-1".to_owned(),
                 },

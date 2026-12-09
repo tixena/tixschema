@@ -239,6 +239,7 @@ pub fn input() -> Value {
 fn change_of(spec: &Value) -> McpChange {
     match spec["kind"].as_str().unwrap() {
         "resourcesListChanged" => McpChange::ResourcesListChanged,
+        "toolsListChanged" => McpChange::ToolsListChanged,
         "resourceUpdated" => McpChange::ResourceUpdated {
             uri: spec["uri"].as_str().unwrap().to_owned(),
         },

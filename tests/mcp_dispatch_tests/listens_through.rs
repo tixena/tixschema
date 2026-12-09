@@ -18,6 +18,7 @@ macro_rules! listens_through_every_entry_point_of {
             fn script() -> VecDeque<$module::McpChange> {
                 VecDeque::from([
                     $module::McpChange::ResourcesListChanged,
+                    $module::McpChange::ToolsListChanged,
                     $module::McpChange::ResourceUpdated {
                         uri: WATCHED.to_owned(),
                     },

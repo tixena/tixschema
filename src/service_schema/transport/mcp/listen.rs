@@ -13,6 +13,8 @@ pub(super) fn types() -> TokenStream {
         pub enum McpChange {
             /// The list of resources changed.
             ResourcesListChanged,
+            /// The list of tools changed for the caller of the stream.
+            ToolsListChanged,
             /// One resource changed.
             ResourceUpdated { uri: ::std::string::String },
             /// One task moved.
@@ -27,8 +29,25 @@ pub(super) fn types() -> TokenStream {
     }
 }
 
-pub(super) fn functions() -> TokenStream {
+pub(super) fn functions(grouped: bool) -> TokenStream {
+    let tools_listed = if grouped {
+        quote! {
+            /// Whether the endpoint lists the tools of groups, so that its tool list can change.
+            fn tools_listed(endpoint: &McpEndpoint) -> bool {
+                !held_groups(endpoint).is_empty()
+            }
+        }
+    } else {
+        quote! {
+            /// A module with no group never changes its tool list.
+            fn tools_listed(_endpoint: &McpEndpoint) -> bool {
+                false
+            }
+        }
+    };
     quote! {
+        #tools_listed
+
         /// A source of changes that never yields, for the entry points that offer none.
         async fn idle() -> ::core::option::Option<McpChange> {
             ::core::option::Option::None
@@ -42,6 +61,9 @@ pub(super) fn functions() -> TokenStream {
             };
             if filter.get("resourcesListChanged").is_some_and(|held| !held.is_boolean()) {
                 return ::core::result::Result::Err(invalid("`resourcesListChanged` is not a boolean"));
+            }
+            if filter.get("toolsListChanged").is_some_and(|held| !held.is_boolean()) {
+                return ::core::result::Result::Err(invalid("`toolsListChanged` is not a boolean"));
             }
             if let ::core::option::Option::Some(uris) = filter.get("resourceSubscriptions") {
                 let strings = uris.as_array().is_some_and(|held| held.iter().all(::serde_json::Value::is_string));
@@ -58,8 +80,8 @@ pub(super) fn functions() -> TokenStream {
             ::core::result::Result::Ok(filter.clone())
         }
 
-        /// The subset of `filter` this endpoint honors: resources and tasks only, because the tool
-        /// list is fixed at compile time and no prompts are offered.
+        /// The subset of `filter` this endpoint honors: resources, tasks, and the tool list where
+        /// the endpoint lists groups of tools; no prompts are offered.
         fn honored(filter: &::serde_json::Value, endpoint: &McpEndpoint) -> ::serde_json::Value {
             let mut agreed = ::serde_json::Map::new();
             let offers_resources = endpoint
@@ -75,6 +97,9 @@ pub(super) fn functions() -> TokenStream {
                         agreed.insert("resourceSubscriptions".to_owned(), ::serde_json::Value::Array(uris.clone()));
                     }
                 }
+            }
+            if tools_listed(endpoint) && filter["toolsListChanged"] == true {
+                agreed.insert("toolsListChanged".to_owned(), ::serde_json::Value::Bool(true));
             }
             if tasked(endpoint) {
                 if let ::core::option::Option::Some(::serde_json::Value::Array(ids)) = filter.get("taskIds") {
@@ -132,6 +157,7 @@ pub(super) fn streaming() -> TokenStream {
             };
             call.queue(subscribed(id, "notifications/subscriptions/acknowledged", ::serde_json::json!({ "notifications": agreed })));
             let lists = agreed["resourcesListChanged"] == true;
+            let tools = agreed["toolsListChanged"] == true;
             let watched: ::std::vec::Vec<::std::string::String> = agreed["resourceSubscriptions"]
                 .as_array()
                 .map(|uris| uris.iter().filter_map(|uri| uri.as_str().map(::std::borrow::ToOwned::to_owned)).collect())
@@ -155,6 +181,11 @@ pub(super) fn streaming() -> TokenStream {
                     ::core::option::Option::Some(::core::option::Option::Some(McpChange::ResourcesListChanged)) => {
                         if lists {
                             call.queue(subscribed(id, "notifications/resources/list_changed", ::serde_json::json!({})));
+                        }
+                    }
+                    ::core::option::Option::Some(::core::option::Option::Some(McpChange::ToolsListChanged)) => {
+                        if tools {
+                            call.queue(subscribed(id, "notifications/tools/list_changed", ::serde_json::json!({})));
                         }
                     }
                     ::core::option::Option::Some(::core::option::Option::Some(McpChange::ResourceUpdated { uri })) => {
