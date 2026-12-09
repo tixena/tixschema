@@ -2156,6 +2156,42 @@ mod mcp_listen_rows;
 #[path = "service_schema_emitted_client_tests/run_node_mcp_listen.rs"]
 mod run_node_mcp_listen;
 
+/// `AtlasService` and `ChartService`, which declare groups of tools and share the group `maps`,
+/// `VaultService`, which declares none, and their Rust dispatchers.
+#[cfg(test)]
+#[macro_use]
+#[path = "service_schema_emitted_client_tests/mcp_group_service.rs"]
+mod mcp_group_service;
+
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/mcp_atlas_dispatcher.rs"]
+mod mcp_atlas_dispatcher;
+
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/mcp_chart_dispatcher.rs"]
+mod mcp_chart_dispatcher;
+
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/mcp_vault_dispatcher.rs"]
+mod mcp_vault_dispatcher;
+
+#[cfg(test)]
+use mcp_group_service::{
+    AtlasService, AtlasServiceSchema, ChartService, ChartServiceSchema, VaultService,
+    VaultServiceSchema, atlas_service_schema, chart_service_schema, vault_service_schema,
+};
+
+/// The requests groups of tools are held to on every server, and the Rust dispatchers' answers to
+/// them.
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/mcp_group_rows.rs"]
+mod mcp_group_rows;
+
+/// The emitted TypeScript `mcp` server run beside the Rust dispatchers over groups of tools.
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/run_node_mcp_groups.rs"]
+mod run_node_mcp_groups;
+
 /// `ShelfService`, whose template and completion a request can fail to read or the validator can
 /// refuse, and its Rust dispatcher.
 #[cfg(test)]
@@ -2745,9 +2781,10 @@ mod mcp_note_services;
 
 #[cfg(test)]
 use mcp_note_services::{
-    NoteBlocksService, NoteCountService, NoteGreetingService, NotePreviewService,
-    NoteReviewService, note_blocks_service_schema, note_count_service_schema,
-    note_greeting_service_schema, note_preview_service_schema, note_review_service_schema,
+    NoteBlocksService, NoteCountService, NoteGreetingService, NoteGroupedService,
+    NotePreviewService, NoteReviewService, note_blocks_service_schema, note_count_service_schema,
+    note_greeting_service_schema, note_grouped_service_schema, note_preview_service_schema,
+    note_review_service_schema,
 };
 
 /// `dart analyze` over the Dart server and client of each of those services.

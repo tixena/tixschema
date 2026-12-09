@@ -15,6 +15,10 @@ use crate::service_schema::parse::{
 };
 use crate::service_schema::skills::written_frontmatter;
 use crate::service_schema::support::fault_issue_name;
+use crate::service_schema::transport::mcp::groups::{
+    DISABLE_GROUP_DESCRIPTION, ENABLE_GROUP_DESCRIPTION, LIST_GROUPS_DESCRIPTION,
+    SKILL_DESCRIPTION, skill_head,
+};
 use crate::utils::ts_quoted;
 use core::fmt::Write as _;
 use syn::Type;
@@ -77,12 +81,20 @@ export type __N__McpPart = {
   readonly prompts: ReadonlyArray<string>;
   readonly skills: ReadonlyArray<string>;
   readonly capabilities: ReadonlyArray<string>;
+  /** Each group the service names, with the text it describes the group with, where it writes one. */
+  readonly groups?: ReadonlyArray<readonly [string, string | undefined]>;
+  /** The group each tool that is in one belongs to, by tool name. */
+  readonly toolGroups?: ReadonlyMap<string, string>;
+  /** The scopes each tool that needs one asks for, by tool name. */
+  readonly toolScopes?: ReadonlyMap<string, ReadonlyArray<string>>;
 };
 
 /** What the application's source of changes hands to a `subscriptions/listen` stream. */
 export type __N__McpChange =
   /** The list of resources changed. */
   | { readonly kind: \"resourcesListChanged\" }
+  /** The list of tools changed for the caller of the stream. */
+  | { readonly kind: \"toolsListChanged\" }
   /** One resource changed. */
   | { readonly kind: \"resourceUpdated\"; readonly uri: string }
   /** One task moved: where it stands now, as `McpTaskState` writes it. */
@@ -262,9 +274,9 @@ export class __N__McpInFlight {
 }
 
 /** What `serve` writes to, and the requests it has in flight. */
-export type __N__McpHost = {
+export type __N__McpHost@@HOST_PARAMETER@@ = {
   readonly writer: __N__McpWriter;
-  readonly inFlight: __N__McpInFlight;
+  readonly inFlight: __N__McpInFlight;@@HOST_GROUPS@@
   /** Where `subscriptions/listen` takes its changes from; absent where the host offers none. */
   readonly changes?: __N__McpChanges;
 };
@@ -369,12 +381,12 @@ function __p__McpCapabilities(endpoint: __N__McpEndpoint, listens: boolean): Rec
       if (held !== undefined) __p__McpJoined(merged, held);
     }
   }
-  const resources = __p__McpObject(merged["resources"]);
+@@CAPABILITIES_TAUGHT@@  const resources = __p__McpObject(merged["resources"]);
   if (listens && resources !== undefined) {
     resources["listChanged"] = true;
     resources["subscribe"] = true;
   }
-  return merged;
+@@CAPABILITIES_LISTENED@@  return merged;
 }
 
 /** Whether any part of an endpoint offers the tasks extension. */
@@ -385,6 +397,8 @@ function __p__McpTasked(endpoint: __N__McpEndpoint): boolean {
     ),
   );
 }
+
+@@TOOLS_HELD@@
 
 /** What a routed request asks for: the tool, the URI, the prompt, or the URI of the template or the name of the prompt a completion is for. */
 function __p__McpNamed(params: Record<string, unknown> | undefined, method: string): string | undefined {
@@ -490,6 +504,9 @@ async function __p__McpListen(
   if (filter["resourcesListChanged"] !== undefined && typeof filter["resourcesListChanged"] !== "boolean") {
     return invalid("`resourcesListChanged` is not a boolean");
   }
+  if (filter["toolsListChanged"] !== undefined && typeof filter["toolsListChanged"] !== "boolean") {
+    return invalid("`toolsListChanged` is not a boolean");
+  }
   if (uris !== undefined && !(Array.isArray(uris) && uris.every((uri: unknown) => typeof uri === "string"))) {
     return invalid("`resourceSubscriptions` is not an array of strings");
   }
@@ -502,10 +519,12 @@ async function __p__McpListen(
     if (filter["resourcesListChanged"] === true) agreed["resourcesListChanged"] = true;
     if (Array.isArray(uris) && uris.length > 0) agreed["resourceSubscriptions"] = uris;
   }
+  if (__p__McpToolsListed(endpoint) && filter["toolsListChanged"] === true) agreed["toolsListChanged"] = true;
   if (__p__McpTasked(endpoint) && Array.isArray(tasks) && tasks.length > 0) agreed["taskIds"] = tasks;
   const notified = (method: string, given: Record<string, unknown>): string =>
     __p__McpText({ jsonrpc: "2.0", method, params: { ...given, _meta: { [__p__McpSubscription]: id } } });
   const lists = agreed["resourcesListChanged"] === true;
+  const tools = agreed["toolsListChanged"] === true;
   const texts = (listed: unknown): ReadonlyArray<string> =>
     Array.isArray(listed) ? listed.filter((held: unknown): held is string => typeof held === "string") : [];
   const watched = texts(agreed["resourceSubscriptions"]);
@@ -520,6 +539,8 @@ async function __p__McpListen(
     let written = true;
     if (change.kind === "resourcesListChanged" && lists) {
       written = await call.write(notified("notifications/resources/list_changed", {}));
+    } else if (change.kind === "toolsListChanged" && tools) {
+      written = await call.write(notified("notifications/tools/list_changed", {}));
     } else if (change.kind === "resourceUpdated" && watched.includes(change.uri)) {
       written = await call.write(notified("notifications/resources/updated", { uri: change.uri }));
     } else if (change.kind === "task" && followed.includes(change.taskId)) {
@@ -538,7 +559,7 @@ async function __p__McpHandle(
   instructions: string | undefined,
   endpoint: __N__McpEndpoint,
   route: (part: number, method: string, params: unknown) => Promise<__N__McpAnswer | undefined>,
-  listening?: (id: unknown, params: Record<string, unknown> | undefined, info: Record<string, unknown>) => Promise<__N__McpHandled>,
+@@HANDLE_PARAMETERS@@
 ): Promise<__N__McpHandled> {
   const id = message["id"];
   const method = message["method"];
@@ -557,7 +578,7 @@ async function __p__McpHandle(
       supported: [__p__McpVersion],
     });
   }
-  const info = {
+@@SEEN@@  const info = {
     "io.modelcontextprotocol/serverInfo": { name: serverName, version: __p__McpServerVersion },
   };
   const replied = (status: number, body: Record<string, unknown>): __N__McpHandled =>
@@ -566,7 +587,7 @@ async function __p__McpHandle(
   if (method.startsWith("tasks/") && !__p__McpTasked(endpoint)) {
     return __p__McpRefused(id, 404, -32601, `Method not found: ${method}`);
   }
-  switch (method) {
+@@GROUP_ANSWER@@  switch (method) {
     case "server/discover":
       return replied(200, {
         id,
@@ -580,18 +601,7 @@ async function __p__McpHandle(
           ttlMs: 300000,
         },
       });
-    case "tools/list":
-      return replied(200, {
-        id,
-        result: {
-          _meta: info,
-          cacheScope: "public",
-          resultType: "complete",
-          tools: endpoint.parts.flatMap((part) => part.tools.map((tool) => new __N__McpRaw(tool))),
-          ttlMs: 300000,
-        },
-      });
-    case "resources/templates/list":
+@@TOOLS_LIST@@    case "resources/templates/list":
       return replied(200, {
         id,
         result: {
@@ -617,21 +627,7 @@ async function __p__McpHandle(
       });
     case "resources/list":
       return __p__McpListResources(id, params, info, named, endpoint, route);
-    case "skills/list": {
-      const skills = endpoint.parts.flatMap((part) => part.skills);
-      const dynamic = skills.some((text) => __p__McpObject(__p__McpRead(text))?.["resources"] === "dynamic");
-      return replied(200, {
-        id,
-        result: {
-          _meta: info,
-          cacheScope: dynamic ? "private" : "public",
-          resultType: "complete",
-          skills: skills.map((text) => new __N__McpRaw(text)),
-          ttlMs: dynamic ? 0 : 300000,
-        },
-      });
-    }
-    case "tasks/get":
+@@SKILLS_LIST@@    case "tasks/get":
     case "tasks/cancel":
     case "tasks/update":
     case "tools/call":
@@ -681,7 +677,7 @@ async function __p__McpHandle(
 
 const ENDPOINT: &str = r"export type __N__McpEndpoint = { readonly parts: ReadonlyArray<__N__McpPart> };
 
-/** Fails to type-check when two parts share a name, and throws when called with names it cannot see. */
+/** Fails to type-check when two parts share a name, and throws when called with names it cannot see, a group no part describes, or a group two parts describe with different texts. */
 export function __p__McpEndpoint<const Parts extends ReadonlyArray<__N__McpPart>>(
   ...parts: Parts & __N__McpNoSharedNames<Parts>
 ): __N__McpEndpoint {
@@ -693,7 +689,7 @@ export function __p__McpEndpoint<const Parts extends ReadonlyArray<__N__McpPart>
     }
     for (const name of part.names) seen.add(name);
   }
-  return { parts: held };
+@@ENDPOINT_GROUPS@@  return { parts: held };
 }";
 
 const SERVE: &str = r#"/**
@@ -709,7 +705,7 @@ export async function __p__McpServe<Ctx>(
   instructions: string | undefined,
   endpoint: __N__McpEndpoint,
   ctx: (call: __N__McpCall) => Ctx,
-  host: __N__McpHost,
+  host: __N__McpHost@@HOST_ARGUMENT@@,
   route: (ctx: Ctx, part: number, method: string, params: unknown) => Promise<__N__McpAnswer | undefined>,
 ): Promise<string | undefined> {
   const parsed = __p__McpParse(text);
@@ -732,20 +728,14 @@ export async function __p__McpServe<Ctx>(
             entered.leave = host.inFlight.enter(message["id"], call);
             return __p__McpListen(id, params, info, endpoint, call, changes);
           };
-    const handled = await __p__McpHandle(
+@@SERVE_CONTEXT@@    const handled = await __p__McpHandle(
       message,
       serverName,
       false,
       instructions,
       endpoint,
-      async (part, method, params) => {
-        if (entered.ctx === undefined) {
-          entered.leave = host.inFlight.enter(message["id"], call);
-          entered.ctx = { built: ctx(call) };
-        }
-        return route(entered.ctx.built, part, method, params);
-      },
-      listening,
+@@SERVE_ROUTE@@
+      listening,@@SERVE_TAIL@@
     );
     return call.cancelled ? undefined : handled.text;
   } finally {
@@ -1373,8 +1363,10 @@ export type __N__McpHttpStream = {
   write(event: string): Promise<void>;
 };
 
-/** What `admit` answers: the context the handlers run with and, where the caller decides it, the name the server answers as with every public answer of the request made private, or why the request is refused. */
-export type __N__McpAdmitted<Ctx> = { readonly ctx: Ctx; readonly serverName?: string | undefined } | { readonly denied: __N__McpDenied };";
+/** What `admit` answers: the context the handlers run with and, where the caller decides it, the name the server answers as with every public answer of the request made private, the scopes the caller holds, which `tools/list` is held to, or why the request is refused. */
+export type __N__McpAdmitted<Ctx> =
+  | { readonly ctx: Ctx; readonly serverName?: string | undefined; readonly scopes?: ReadonlyArray<string> | undefined }
+  | { readonly denied: __N__McpDenied };";
 
 const SERVE_HTTP: &str = r#"const __p__McpNamedBy = new Map<string, string>([
   ["tools/call", "name"],
@@ -1509,7 +1501,7 @@ export async function __p__McpServeHttp<Ctx>(
   endpoint: __N__McpEndpoint,
   admit: (request: __N__McpHttpRequest, call: __N__McpCall) => Promise<__N__McpAdmitted<Ctx>>,
   route: (ctx: Ctx, part: number, method: string, params: unknown) => Promise<__N__McpAnswer | undefined>,
-  changes?: __N__McpChanges,
+@@HTTP_GROUPS@@  changes?: __N__McpChanges,
 ): Promise<__N__McpHttpResponse | undefined> {
   if (settings.oauth !== undefined) {
     const path = request.path.split(/[?#]/)[0];
@@ -1535,7 +1527,7 @@ export async function __p__McpServeHttp<Ctx>(
   const admitted = await admit(request, call);
   if ("denied" in admitted) return __p__McpDenial(admitted.denied, settings, request);
   const { ctx } = admitted;
-  const callerNamed = admitted.serverName !== undefined;
+@@HTTP_GROUPING@@  const callerNamed = admitted.serverName !== undefined;
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(request.body);
@@ -1599,6 +1591,7 @@ export async function __p__McpServeHttp<Ctx>(
       return call.cancelled && streams ? undefined : route(ctx, part, called, given);
     },
     listening,
+    admitted.scopes,@@HTTP_TAIL@@
   );
   if (!asked.routed) return __p__McpHttpReplied(handled);
   const answered = call.cancelled ? undefined : handled.text;
@@ -1668,6 +1661,558 @@ export function create__N__McpHttpDispatcher<Ctx>(
       changes,
     );
 }";
+
+const ENDPOINT_GROUPS_NONE: &str = r"  const declared = held.flatMap((part) => part.groups ?? [])[0];
+  if (declared !== undefined) throw new Error(`this endpoint serves no groups, and a service declares the group \`${declared[0]}\``);
+";
+
+const ENDPOINT_GROUPS_JOINED: &str = r"  const described = new Map<string, string>();
+  const named = new Set<string>();
+  for (const part of held) {
+    for (const [name, description] of part.groups ?? []) {
+      named.add(name);
+      if (description === undefined) continue;
+      const earlier = described.get(name);
+      if (earlier !== undefined && earlier !== description) {
+        throw new Error(`two services describe the group \`${name}\` differently`);
+      }
+      described.set(name, description);
+    }
+  }
+  for (const name of named) {
+    if (!described.has(name)) throw new Error(`no service describes the group \`${name}\``);
+  }
+";
+
+const GROUP_HOST: &str = "\n  /** Keeps the groups that are on for each caller. */\n  readonly groups: __N__McpGroupState<Ctx>;";
+
+const SERVE_CONTEXT: &str = r#"    const context = (): Ctx => {
+      if (entered.ctx === undefined) {
+        entered.leave = host.inFlight.enter(message["id"], call);
+        entered.ctx = { built: ctx(call) };
+      }
+      return entered.ctx.built;
+    };
+    const grouping = __p__McpGrouping(host.groups, context);
+"#;
+
+const SERVE_ROUTE_PLAIN: &str = r#"      async (part, method, params) => {
+        if (entered.ctx === undefined) {
+          entered.leave = host.inFlight.enter(message["id"], call);
+          entered.ctx = { built: ctx(call) };
+        }
+        return route(entered.ctx.built, part, method, params);
+      },"#;
+
+const SERVE_ROUTE_GROUPED: &str =
+    "      async (part, method, params) => route(context(), part, method, params),";
+
+const GROUPED_FACTORIES: &str = "/**
+ * Turns a `__N__` implementation into the function that answers one JSON-RPC message of the
+ * service alone: usable as it is over stdio, one line in and one line out. `ctx` builds the
+ * handler's context from the request in flight, `writer` takes what the request writes beyond its
+ * answer, and `inFlight` lists the requests that `notifications/cancelled` can reach. `groups`
+ * keeps the groups that are on for each caller. `changes` is the application's source of changes:
+ * where it is handed in, `subscriptions/listen` is answered.
+ */
+export function create__N__McpDispatcher<Ctx>(
+  impl: __DRIVEN__,
+  onFault?: (fault: __N__Fault) => void,
+): (
+  text: string,
+  ctx: (call: __N__McpCall) => Ctx,
+  writer: __N__McpWriter,
+  inFlight: __N__McpInFlight,
+  groups: __N__McpGroupState<Ctx>,
+  changes?: __N__McpChanges,
+) => Promise<string | undefined> {
+  const route = create__N__McpRoute(impl, onFault);
+  const endpoint: __N__McpEndpoint = { parts: [__p__McpPart] };
+  return (text, ctx, writer, inFlight, groups, changes) =>
+    __p__McpServe(
+      text,
+      __p__McpServerName,
+      __p__McpInstructions,
+      endpoint,
+      ctx,
+      changes === undefined ? { writer, inFlight, groups } : { writer, inFlight, groups, changes },
+      (built, part, method, params) =>
+        part === 0 ? route(built, method, params) : Promise.resolve(undefined),
+    );
+}
+
+/** `create__N__McpDispatcher` over Streamable HTTP. The function it answers writes an event-stream answer to the `stream` it is handed and answers `undefined`. */
+export function create__N__McpHttpDispatcher<Ctx>(
+  impl: __DRIVEN__,
+  settings: __N__McpHttpSettings,
+  admit: (request: __N__McpHttpRequest, call: __N__McpCall) => Promise<__N__McpAdmitted<Ctx>>,
+  groups: __N__McpGroupState<Ctx>,
+  changes?: __N__McpChanges,
+  onFault?: (fault: __N__Fault) => void,
+): (request: __N__McpHttpRequest, stream: __N__McpHttpStream) => Promise<__N__McpHttpResponse | undefined> {
+  const route = create__N__McpRoute(impl, onFault);
+  const endpoint: __N__McpEndpoint = { parts: [__p__McpPart] };
+  return (request, stream) =>
+    __p__McpServeHttp(
+      request,
+      settings,
+      stream,
+      __p__McpServerName,
+      __p__McpInstructions,
+      endpoint,
+      admit,
+      (ctx, part, method, params) => (part === 0 ? route(ctx, method, params) : Promise.resolve(undefined)),
+      groups,
+      changes,
+    );
+}";
+
+const TOOL_HELD: &str = r#"/** The name of the tool the JSON text describes. */
+function __p__McpToolName(text: string): string | undefined {
+  const name = __p__McpObject(__p__McpRead(text))?.["name"];
+  return typeof name === "string" ? name : undefined;
+}
+
+/** Whether the caller holds every scope the tool described by `text` needs of `part`. Where `scopes` is `undefined` the caller's scopes are not known, and every tool is held. */
+function __p__McpToolHeld(part: __N__McpPart, text: string, scopes: ReadonlyArray<string> | undefined): boolean {
+  const table = part.toolScopes;
+  if (scopes === undefined || table === undefined) return true;
+  const name = __p__McpToolName(text);
+  const needed = name === undefined ? undefined : table.get(name);
+  return needed === undefined || needed.every((scope) => scopes.includes(scope));
+}"#;
+
+const TOOLS_LISTED_NONE: &str =
+    "/** A service with no group never changes the list of its tools. */
+function __p__McpToolsListed(_endpoint: __N__McpEndpoint): boolean {
+  return false;
+}";
+
+const TOOLS_LIST_FILTERED: &str = r#"    case "tools/list":
+      return replied(200, {
+        id,
+        result: {
+          _meta: info,
+          cacheScope: scopes === undefined ? "public" : "private",
+          resultType: "complete",
+          tools: endpoint.parts.flatMap((part) =>
+            part.tools.filter((tool) => __p__McpToolHeld(part, tool, scopes)).map((tool) => new __N__McpRaw(tool)),
+          ),
+          ttlMs: 300000,
+        },
+      });
+"#;
+
+const SKILLS_LIST_PLAIN: &str = r#"    case "skills/list": {
+      const skills = endpoint.parts.flatMap((part) => part.skills);
+      const dynamic = skills.some((text) => __p__McpObject(__p__McpRead(text))?.["resources"] === "dynamic");
+      return replied(200, {
+        id,
+        result: {
+          _meta: info,
+          cacheScope: dynamic ? "private" : "public",
+          resultType: "complete",
+          skills: skills.map((text) => new __N__McpRaw(text)),
+          ttlMs: dynamic ? 0 : 300000,
+        },
+      });
+    }
+"#;
+
+const SKILLS_LIST_TAUGHT: &str = r#"    case "skills/list": {
+      const skills = endpoint.parts.flatMap((part) => part.skills);
+      const taught = __p__McpToolsListed(endpoint);
+      const dynamic = taught || skills.some((text) => __p__McpObject(__p__McpRead(text))?.["resources"] === "dynamic");
+      return replied(200, {
+        id,
+        result: {
+          _meta: info,
+          cacheScope: dynamic ? "private" : "public",
+          resultType: "complete",
+          skills: [...(taught ? [__p__McpGroupSkillEntry()] : []), ...skills.map((text) => new __N__McpRaw(text))],
+          ttlMs: dynamic ? 0 : 300000,
+        },
+      });
+    }
+"#;
+
+const HANDLE_PARAMETERS_PLAIN: &str = "  listening?: (id: unknown, params: Record<string, unknown> | undefined, info: Record<string, unknown>) => Promise<__N__McpHandled>,
+  scopes?: ReadonlyArray<string> | undefined,";
+
+const HANDLE_PARAMETERS_GROUPED: &str = "  listening: ((id: unknown, params: Record<string, unknown> | undefined, info: Record<string, unknown>) => Promise<__N__McpHandled>) | undefined,
+  scopes: ReadonlyArray<string> | undefined,
+  groups: __p__McpGroups,";
+
+const GROUP_SEEN: &str = "  await groups.seen();\n";
+
+const GROUP_ANSWER: &str = r#"  const grouped = await __p__McpGroupAnswer(method, params, endpoint, scopes, groups);
+  if (grouped !== undefined) {
+    if ("error" in grouped) return __p__McpReplied(200, { id, error: grouped.error });
+    const result = __p__McpObject(grouped.result);
+    return replied(200, { id, result: result === undefined ? grouped.result : { ...result, _meta: info } });
+  }
+"#;
+
+const CAPABILITIES_TAUGHT: &str = r#"  const taught = __p__McpToolsListed(endpoint);
+  if (taught) {
+    if (merged["resources"] === undefined) merged["resources"] = {};
+    const extensions = __p__McpObject(merged["extensions"]) ?? {};
+    if (extensions["io.modelcontextprotocol/skills"] === undefined) extensions["io.modelcontextprotocol/skills"] = {};
+    merged["extensions"] = extensions;
+  }
+"#;
+
+const CAPABILITIES_LISTENED: &str = r#"  const tools = __p__McpObject(merged["tools"]);
+  if (listens && taught && tools !== undefined) tools["listChanged"] = true;
+"#;
+
+const GROUP_TYPES: &str = r#"/** Keeps, for each caller, the groups that are on. A state manager that cannot answer answers `{ ok: false }`. */
+export type __N__McpGroupState<Ctx> = {
+  /** The groups that are on for the caller of this request. */
+  readonly enabled: (ctx: Ctx) => Promise<{ readonly ok: true; readonly value: ReadonlyArray<string> } | { readonly ok: false }>;
+  /** The caller of this request made a request. */
+  readonly seen?: ((ctx: Ctx) => Promise<void>) | undefined;
+  /** Turns one group on (`true`) or off (`false`) for the caller of this request. */
+  readonly set: (ctx: Ctx, group: string, on: boolean) => Promise<{ readonly ok: boolean }>;
+};
+
+/** `left` before `right` as UTF-8 orders them, which is the order of their code points. */
+function __p__McpByBytes(left: string, right: string): number {
+  const first = Array.from(left, (letter) => letter.codePointAt(0) ?? 0);
+  const second = Array.from(right, (letter) => letter.codePointAt(0) ?? 0);
+  for (let at = 0; at < first.length && at < second.length; at += 1) {
+    const difference = (first[at] ?? 0) - (second[at] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return first.length - second.length;
+}
+
+/** The groups of one caller, and the time of the caller's last request. */
+type __p__McpMemoryCaller = { readonly groups: Set<string>; seenAt: number };
+
+/**
+ * A state manager that keeps the groups of each caller in the memory of this process. The groups
+ * of a caller expire `expiryMinutes` after the caller's last request: `seen` renews the time, and
+ * `enabled` and `set` do not. `read` answers the key of the caller from the request context, and
+ * `clock` answers milliseconds that never go back. `changes(ctx)` answers the source of changes of
+ * the caller of `ctx`, which yields `toolsListChanged` once for each time a group of that caller is
+ * turned on or off before it is asked again; an expiry is not announced.
+ */
+export function create__N__McpMemoryGroupState<Ctx, Key>(
+  expiryMinutes: number,
+  read: (ctx: Ctx) => Key,
+  clock: () => number = () => performance.now(),
+): __N__McpGroupState<Ctx> & { readonly changes: (ctx: Ctx) => __N__McpChanges } {
+  const expiry = expiryMinutes * 60000;
+  const callers = new Map<Key, __p__McpMemoryCaller>();
+  const changed = new Map<Key, number>();
+  const waiting = new Map<Key, Set<() => void>>();
+  let ticks = 0;
+  const live = (key: Key, now: number): __p__McpMemoryCaller | undefined => {
+    const held = callers.get(key);
+    if (held !== undefined && Math.max(0, now - held.seenAt) >= expiry) {
+      callers.delete(key);
+      return undefined;
+    }
+    return held;
+  };
+  const announce = (key: Key): void => {
+    ticks += 1;
+    changed.set(key, ticks);
+    const sources = waiting.get(key);
+    waiting.delete(key);
+    for (const wake of sources ?? []) wake();
+  };
+  return {
+    enabled: async (ctx) => {
+      const held = live(read(ctx), clock());
+      return { ok: true, value: held === undefined ? [] : [...held.groups].sort(__p__McpByBytes) };
+    },
+    seen: async (ctx) => {
+      const now = clock();
+      const held = live(read(ctx), now);
+      if (held !== undefined) held.seenAt = now;
+    },
+    set: async (ctx, group, on) => {
+      const key = read(ctx);
+      const now = clock();
+      const held = live(key, now);
+      if ((held?.groups.has(group) ?? false) === on) return { ok: true };
+      announce(key);
+      if (on) {
+        if (held === undefined) callers.set(key, { groups: new Set([group]), seenAt: now });
+        else held.groups.add(group);
+      } else if (held !== undefined) {
+        held.groups.delete(group);
+        if (held.groups.size === 0) callers.delete(key);
+      }
+      return { ok: true };
+    },
+    changes: (ctx) => {
+      const key = read(ctx);
+      let seen = ticks;
+      const slot: { waiter?: () => void } = {};
+      return async () => {
+        for (;;) {
+          const last = changed.get(key) ?? 0;
+          if (last > seen) {
+            seen = last;
+            return { kind: "toolsListChanged" };
+          }
+          const sources = waiting.get(key) ?? new Set<() => void>();
+          if (slot.waiter !== undefined) sources.delete(slot.waiter);
+          waiting.set(key, sources);
+          await new Promise<void>((resolve) => {
+            slot.waiter = resolve;
+            sources.add(resolve);
+          });
+        }
+      };
+    },
+  };
+}"#;
+
+const GROUP_FUNCTIONS: &str = r#"/** A group of the endpoint that holds a tool: what it is described with and the tools it holds. */
+type __p__McpHeldGroup = { readonly name: string; description: string | undefined; readonly tools: Array<string> };
+
+/** What the state manager answers for the caller of the request in flight: the groups that are on, or `undefined` where it cannot answer. */
+type __p__McpGroups = {
+  readonly enabled: () => Promise<ReadonlyArray<string> | undefined>;
+  readonly seen: () => Promise<void>;
+  readonly set: (group: string, on: boolean) => Promise<boolean>;
+};
+
+/** `state` asked for the caller whose context `context` builds. A state manager that rejects is one that cannot answer. */
+function __p__McpGrouping<Ctx>(state: __N__McpGroupState<Ctx>, context: () => Ctx): __p__McpGroups {
+  return {
+    enabled: async () => {
+      try {
+        const read = await state.enabled(context());
+        return read.ok ? read.value : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    seen: async () => {
+      try {
+        await state.seen?.(context());
+      } catch {
+        return;
+      }
+    },
+    set: async (group, on) => {
+      try {
+        return (await state.set(context(), group, on)).ok;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/** The groups of the endpoint that hold a tool, in name order: each with the one description it is given and the tools of every service, in the endpoint's order. A tool that needs a scope outside `scopes` is left out, and so is a group left with none. */
+function __p__McpHeldGroups(endpoint: __N__McpEndpoint, scopes: ReadonlyArray<string> | undefined): Array<__p__McpHeldGroup> {
+  const held = new Map<string, __p__McpHeldGroup>();
+  for (const part of endpoint.parts) {
+    for (const [name, description] of part.groups ?? []) {
+      const entry = held.get(name);
+      if (entry === undefined) held.set(name, { name, description, tools: [] });
+      else if (entry.description === undefined) entry.description = description;
+    }
+    const grouped = part.toolGroups;
+    if (grouped === undefined) continue;
+    for (const text of part.tools) {
+      const tool = __p__McpToolName(text);
+      const group = tool === undefined ? undefined : grouped.get(tool);
+      if (tool !== undefined && group !== undefined && __p__McpToolHeld(part, text, scopes)) held.get(group)?.tools.push(tool);
+    }
+  }
+  return [...held.values()]
+    .filter((group) => group.tools.length > 0)
+    .sort((left, right) => __p__McpByBytes(left.name, right.name));
+}
+
+/** Whether the endpoint lists the tools of groups, so that its list of tools can change. */
+function __p__McpToolsListed(endpoint: __N__McpEndpoint): boolean {
+  return __p__McpHeldGroups(endpoint, undefined).length > 0;
+}
+
+/** The three tools that turn a group on and off, for the groups in `held`. */
+function __p__McpGroupTools(held: ReadonlyArray<__p__McpHeldGroup>): ReadonlyArray<Record<string, unknown>> {
+  const chosen = {
+    additionalProperties: false,
+    properties: { group: { enum: held.map((group) => group.name), type: "string" } },
+    required: ["group"],
+    type: "object",
+  };
+  return [
+    {
+      annotations: { readOnlyHint: true },
+      description: @@LIST_DESCRIPTION@@,
+      inputSchema: { additionalProperties: false, properties: {}, required: [], type: "object" },
+      name: "mcp_list_groups",
+      title: "Mcp List Groups",
+    },
+    { description: @@ENABLE_DESCRIPTION@@, inputSchema: chosen, name: "mcp_enable_group", title: "Mcp Enable Group" },
+    { description: @@DISABLE_DESCRIPTION@@, inputSchema: chosen, name: "mcp_disable_group", title: "Mcp Disable Group" },
+  ];
+}
+
+const __p__McpGroupsUnread: __N__McpAnswer = { error: { code: -32603, message: "The groups that are on could not be read." } };
+
+/** The result of a tool call that answered `structured`. */
+function __p__McpGroupResult(structured: unknown): __N__McpAnswer {
+  return {
+    result: {
+      content: [{ text: __p__McpText(structured), type: "text" }],
+      isError: false,
+      resultType: "complete",
+      structuredContent: structured,
+    },
+  };
+}
+
+/** The result of a tool call that failed with `text`. */
+function __p__McpGroupFailure(text: string): __N__McpAnswer {
+  return { result: { content: [{ text, type: "text" }], isError: true, resultType: "complete" } };
+}
+
+/** The `tools/list` of the caller: the three tools, then each tool whose group is not off for the caller, in the endpoint's order. */
+async function __p__McpGroupList(
+  endpoint: __N__McpEndpoint,
+  scopes: ReadonlyArray<string> | undefined,
+  groups: __p__McpGroups,
+): Promise<__N__McpAnswer> {
+  const on = await groups.enabled();
+  if (on === undefined) return __p__McpGroupsUnread;
+  const held = __p__McpHeldGroups(endpoint, scopes);
+  const items: Array<unknown> = held.length > 0 ? [...__p__McpGroupTools(held)] : [];
+  for (const part of endpoint.parts) {
+    for (const text of part.tools) {
+      const tool = __p__McpToolName(text);
+      const group = tool === undefined ? undefined : part.toolGroups?.get(tool);
+      if (__p__McpToolHeld(part, text, scopes) && (group === undefined || on.includes(group))) items.push(new __N__McpRaw(text));
+    }
+  }
+  return { result: { cacheScope: "private", resultType: "complete", tools: items, ttlMs: 0 } };
+}
+
+/** `mcp_list_groups`: each group, what it holds, its tools and whether it is on. */
+async function __p__McpGroupListed(
+  endpoint: __N__McpEndpoint,
+  scopes: ReadonlyArray<string> | undefined,
+  groups: __p__McpGroups,
+): Promise<__N__McpAnswer> {
+  const on = await groups.enabled();
+  if (on === undefined) return __p__McpGroupsUnread;
+  return __p__McpGroupResult({
+    groups: __p__McpHeldGroups(endpoint, scopes).map((group) => ({
+      description: group.description,
+      name: group.name,
+      on: on.includes(group.name),
+      tools: group.tools,
+    })),
+  });
+}
+
+/** `mcp_enable_group` (`on`) or `mcp_disable_group`: the groups that are on afterwards. */
+async function __p__McpGroupSwitched(
+  tool: string,
+  given: unknown,
+  on: boolean,
+  endpoint: __N__McpEndpoint,
+  scopes: ReadonlyArray<string> | undefined,
+  groups: __p__McpGroups,
+): Promise<__N__McpAnswer> {
+  const held = __p__McpHeldGroups(endpoint, scopes);
+  const named = __p__McpObject(given)?.["group"];
+  const group = typeof named === "string" && held.some((candidate) => candidate.name === named) ? named : undefined;
+  if (group === undefined) {
+    const fault = __p__McpFailedValidation(tool, [{ detail: "not the name of a group of this server", field: "group" }]);
+    return __p__McpGroupFailure(__p__McpText({ fault, isServiceFault: true }));
+  }
+  if (!(await groups.set(group, on))) {
+    return __p__McpGroupFailure(on ? "The group could not be turned on." : "The group could not be turned off.");
+  }
+  const now = await groups.enabled();
+  if (now === undefined) return __p__McpGroupsUnread;
+  return __p__McpGroupResult({ on: held.filter((candidate) => now.includes(candidate.name)).map((candidate) => candidate.name) });
+}
+
+/** The entry of `skills/list` for the skill that teaches the groups. */
+function __p__McpGroupSkillEntry(): Record<string, unknown> {
+  return {
+    frontmatter: { description: @@SKILL_DESCRIPTION@@, name: "mcp-tool-groups" },
+    resources: "dynamic",
+    uri: "skill://mcp-tool-groups/SKILL.md",
+  };
+}
+
+/** A cell of the skill's table on one line, with each `|` escaped. */
+function __p__McpGroupCell(text: string): string {
+  return text.replace(/\r\n/g, " ").replace(/[\n\r]/g, " ").replace(/\|/g, "\\|");
+}
+
+/** The text of the skill for the caller whose groups are `held`. */
+function __p__McpGroupSkillText(held: ReadonlyArray<__p__McpHeldGroup>): string {
+  let text = @@SKILL_HEAD@@;
+  for (const group of held) {
+    const tools = group.tools.map((tool) => `\`${tool}\``).join(", ");
+    text += `| \`${group.name}\` | ${__p__McpGroupCell(group.description ?? "")} | ${tools} |\n`;
+  }
+  return text;
+}
+
+/** What `skills/get` and `resources/read` answer for the skill of the groups, `undefined` for any other request. */
+function __p__McpGroupSkill(
+  method: string,
+  params: Record<string, unknown> | undefined,
+  endpoint: __N__McpEndpoint,
+  scopes: ReadonlyArray<string> | undefined,
+): __N__McpAnswer | undefined {
+  if (method === "skills/get") {
+    const name = __p__McpNamed(params, method);
+    if (name !== "mcp-tool-groups" && name !== "skill://mcp-tool-groups/SKILL.md") return undefined;
+    if (!__p__McpToolsListed(endpoint)) return undefined;
+    return { result: { cacheScope: "private", resultType: "complete", skill: __p__McpGroupSkillEntry(), ttlMs: 0 } };
+  }
+  if (params?.["uri"] !== "skill://mcp-tool-groups/SKILL.md" || !__p__McpToolsListed(endpoint)) return undefined;
+  return {
+    result: {
+      cacheScope: "private",
+      contents: [
+        {
+          mimeType: "text/markdown",
+          text: __p__McpGroupSkillText(__p__McpHeldGroups(endpoint, scopes)),
+          uri: "skill://mcp-tool-groups/SKILL.md",
+        },
+      ],
+      resultType: "complete",
+      ttlMs: 0,
+    },
+  };
+}
+
+/** What the groups answer: `tools/list` for the caller, the three tools and the skill. `undefined` for any other request. */
+async function __p__McpGroupAnswer(
+  method: string,
+  params: Record<string, unknown> | undefined,
+  endpoint: __N__McpEndpoint,
+  scopes: ReadonlyArray<string> | undefined,
+  groups: __p__McpGroups,
+): Promise<__N__McpAnswer | undefined> {
+  if (method === "tools/list") return __p__McpGroupList(endpoint, scopes, groups);
+  if (method === "tools/call") {
+    const tool = params?.["name"];
+    if (tool === "mcp_list_groups") return __p__McpGroupListed(endpoint, scopes, groups);
+    if (tool === "mcp_enable_group" || tool === "mcp_disable_group") {
+      return __p__McpGroupSwitched(tool, params?.["arguments"], tool === "mcp_enable_group", endpoint, scopes, groups);
+    }
+    return undefined;
+  }
+  if (method === "skills/get" || method === "resources/read") return __p__McpGroupSkill(method, params, endpoint, scopes);
+  return undefined;
+}"#;
 
 /// The type an `mcp(content)` operation answers a list of, as the service module declares it in
 /// Rust: one block of a tool's `content`, in the form the specification writes it.
@@ -1859,9 +2404,10 @@ pub fn filled(template: &str, named: &str, prefix: &str) -> String {
 
 pub fn emit(declared: &ServiceDef) -> Vec<String> {
     let service = &declared.enveloped();
+    let grouped = !service.groups.is_empty();
     let named = service.ident.to_string();
     let prefix = RenameRule::CamelCase.apply_to_variant(&named);
-    let fill = |template: &str| filled(template, &named, &prefix);
+    let fill = |template: &str| filled(&shaped(template, grouped), &named, &prefix);
     let mut published = vec![constants(&named, &prefix), fill(TYPES)];
     published.extend([
         part(service, &named, &prefix),
@@ -1872,6 +2418,7 @@ pub fn emit(declared: &ServiceDef) -> Vec<String> {
         fault_fn(&named, &prefix),
         fill(WRITER),
         fill(HANDLING),
+        group_text(grouped, &named, &prefix),
         fill(ENDPOINT),
         fill(SERVE),
         interview_text(service, &named, &prefix),
@@ -1880,10 +2427,95 @@ pub fn emit(declared: &ServiceDef) -> Vec<String> {
         fill(HTTP_TYPES),
         scopes(service, &prefix),
         fill(SERVE_HTTP),
-        factories(service, &named, &prefix),
+        factories(service, grouped, &named, &prefix),
     ]);
     published.retain(|text| !text.is_empty());
     published
+}
+
+/// `template` with each place a service that declares groups writes more than one that declares
+/// none filled in for the one it is.
+fn shaped(template: &str, grouped: bool) -> String {
+    let pick = |plain: &str, taught: &str| (if grouped { taught } else { plain }).to_owned();
+    let tools_held = format!(
+        "{TOOL_HELD}{}",
+        if grouped {
+            String::new()
+        } else {
+            format!("\n\n{TOOLS_LISTED_NONE}")
+        }
+    );
+    template
+        .replace("@@TOOLS_HELD@@", &tools_held)
+        .replace("@@HOST_PARAMETER@@", &pick("", "<Ctx>"))
+        .replace("@@HOST_ARGUMENT@@", &pick("", "<Ctx>"))
+        .replace("@@HOST_GROUPS@@", &pick("", GROUP_HOST))
+        .replace("@@SERVE_CONTEXT@@", &pick("", SERVE_CONTEXT))
+        .replace(
+            "@@SERVE_ROUTE@@",
+            &pick(SERVE_ROUTE_PLAIN, SERVE_ROUTE_GROUPED),
+        )
+        .replace(
+            "@@SERVE_TAIL@@",
+            &pick("", "\n      undefined,\n      grouping,"),
+        )
+        .replace(
+            "@@HTTP_GROUPS@@",
+            &pick("", "  groups: __N__McpGroupState<Ctx>,\n"),
+        )
+        .replace(
+            "@@HTTP_GROUPING@@",
+            &pick(
+                "",
+                "  const grouping = __p__McpGrouping(groups, () => ctx);\n",
+            ),
+        )
+        .replace("@@HTTP_TAIL@@", &pick("", "\n    grouping,"))
+        .replace(
+            "@@HANDLE_PARAMETERS@@",
+            &pick(HANDLE_PARAMETERS_PLAIN, HANDLE_PARAMETERS_GROUPED),
+        )
+        .replace("@@SEEN@@", &pick("", GROUP_SEEN))
+        .replace("@@GROUP_ANSWER@@", &pick("", GROUP_ANSWER))
+        .replace("@@TOOLS_LIST@@", &pick(TOOLS_LIST_FILTERED, ""))
+        .replace(
+            "@@SKILLS_LIST@@",
+            &pick(SKILLS_LIST_PLAIN, SKILLS_LIST_TAUGHT),
+        )
+        .replace("@@CAPABILITIES_TAUGHT@@", &pick("", CAPABILITIES_TAUGHT))
+        .replace(
+            "@@CAPABILITIES_LISTENED@@",
+            &pick("", CAPABILITIES_LISTENED),
+        )
+        .replace(
+            "@@ENDPOINT_GROUPS@@",
+            &pick(ENDPOINT_GROUPS_NONE, ENDPOINT_GROUPS_JOINED),
+        )
+}
+
+/// The state manager of the groups, the memory state manager and the functions that answer for the
+/// groups: what only a service that declares groups writes.
+fn group_text(grouped: bool, named: &str, prefix: &str) -> String {
+    if !grouped {
+        return String::new();
+    }
+    let functions = GROUP_FUNCTIONS
+        .replace("@@LIST_DESCRIPTION@@", &ts_quoted(LIST_GROUPS_DESCRIPTION))
+        .replace(
+            "@@ENABLE_DESCRIPTION@@",
+            &ts_quoted(ENABLE_GROUP_DESCRIPTION),
+        )
+        .replace(
+            "@@DISABLE_DESCRIPTION@@",
+            &ts_quoted(DISABLE_GROUP_DESCRIPTION),
+        )
+        .replace("@@SKILL_DESCRIPTION@@", &ts_quoted(SKILL_DESCRIPTION))
+        .replace("@@SKILL_HEAD@@", &ts_quoted(&skill_head()));
+    format!(
+        "{}\n\n{}",
+        filled(GROUP_TYPES, named, prefix),
+        filled(&functions, named, prefix)
+    )
 }
 
 fn constants(named: &str, prefix: &str) -> String {
@@ -1982,12 +2614,74 @@ fn part(service: &ServiceDef, named: &str, prefix: &str) -> String {
          prompts: [{PROMPTS_MARKER}],\n  \
          skills: [{SKILLS_MARKER}],\n  \
          capabilities: [{capabilities}],\n\
-         }};\n\n\
+         {grouping}}};\n\n\
          /** The content `resources/read` answers for each file of the skills folder, as JSON text, by \
          its URI. */\n\
          const {prefix}McpSkillFiles: ReadonlyMap<string, string> = new Map<string, string>([{SKILL_FILES_MARKER}]);",
         capabilities = capabilities.join(", "),
+        grouping = part_tables(service),
     )
+}
+
+/// The members of the part that name the groups of a service and the scopes of its tools.
+fn part_tables(service: &ServiceDef) -> String {
+    let mut written = String::new();
+    if !service.groups.is_empty() {
+        let groups = service
+            .groups
+            .iter()
+            .map(|group| {
+                format!(
+                    "[{}, {}]",
+                    ts_quoted(&group.name),
+                    group
+                        .description
+                        .as_deref()
+                        .map_or_else(|| "undefined".to_owned(), ts_quoted)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let tools = service
+            .operations
+            .iter()
+            .filter(|operation| operation.is_mcp_tool())
+            .filter_map(|operation| {
+                let (group, _) = operation.mcp.group.as_ref()?;
+                Some(format!(
+                    "[{}, {}]",
+                    ts_quoted(operation.mcp_tool_name()),
+                    ts_quoted(group)
+                ))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            written,
+            "  groups: [{groups}],\n  toolGroups: new Map<string, string>([{tools}]),"
+        );
+    }
+    let table = ScopeTable::of(service);
+    if !table.tools.is_empty() {
+        let tools = table
+            .tools
+            .iter()
+            .map(|(tool, needed)| {
+                let scopes = needed
+                    .iter()
+                    .map(|scope| ts_quoted(scope))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("[{}, [{scopes}]]", ts_quoted(tool))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            written,
+            "  toolScopes: new Map<string, ReadonlyArray<string>>([{tools}]),"
+        );
+    }
+    written
 }
 
 /// `{Service}McpResource` and `{Service}McpResourcePage`, which a listing answers on every transport and
@@ -2724,10 +3418,14 @@ fn route(service: &ServiceDef, named: &str, prefix: &str) -> String {
         .replace("__p__", prefix)
 }
 
-fn factories(service: &ServiceDef, named: &str, prefix: &str) -> String {
+fn factories(service: &ServiceDef, grouped: bool, named: &str, prefix: &str) -> String {
     let driven = enveloped_impl(service);
-    FACTORIES
-        .replace("__DRIVEN__", &driven)
-        .replace("__N__", named)
-        .replace("__p__", prefix)
+    (if grouped {
+        GROUPED_FACTORIES
+    } else {
+        FACTORIES
+    })
+    .replace("__DRIVEN__", &driven)
+    .replace("__N__", named)
+    .replace("__p__", prefix)
 }

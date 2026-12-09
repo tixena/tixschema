@@ -24,7 +24,8 @@ mod mcp_note_services;
 #[cfg(test)]
 #[cfg(all(feature = "typescript", feature = "zod"))]
 use mcp_note_services::{
-    NoteBlocksService, NoteCountService, NoteGreetingService, NotePreviewService,
-    NoteReviewService, note_blocks_service_schema, note_count_service_schema,
-    note_greeting_service_schema, note_preview_service_schema, note_review_service_schema,
+    NoteBlocksService, NoteCountService, NoteGreetingService, NoteGroupedService,
+    NotePreviewService, NoteReviewService, note_blocks_service_schema, note_count_service_schema,
+    note_greeting_service_schema, note_grouped_service_schema, note_preview_service_schema,
+    note_review_service_schema,
 };

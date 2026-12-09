@@ -7,9 +7,9 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Ident;
 
-const SKILL_DESCRIPTION: &str = "How to find and turn on the tools of this server. Some of its tools are in groups that are off. Read this before you say that a tool is missing.";
+pub const SKILL_DESCRIPTION: &str = "How to find and turn on the tools of this server. Some of its tools are in groups that are off. Read this before you say that a tool is missing.";
 
-const SKILL_BODY: &str = "# Some tools of this server are in groups
+pub const SKILL_BODY: &str = "# Some tools of this server are in groups
 
 Some tools of this server are always in your list. The others are in groups, and a group is off until you turn it on.
 
@@ -21,6 +21,22 @@ Some tools of this server are always in your list. The others are in groups, and
 | Group | What it holds | Tools |
 |---|---|---|
 ";
+
+pub const LIST_GROUPS_DESCRIPTION: &str = "Some tools of this server are in groups that are off. This tool answers each group, what it holds, its tools, and whether it is on for you. To use a tool of a group, call mcp_enable_group with the group. Its tools are then in your list of tools.";
+
+pub const ENABLE_GROUP_DESCRIPTION: &str =
+    "Turns one group on for you. Its tools are then in your list of tools.";
+
+pub const DISABLE_GROUP_DESCRIPTION: &str =
+    "Turns one group off for you. Its tools leave your list of tools.";
+
+/// The text of the skill that teaches the groups, up to the first row of its table.
+pub fn skill_head() -> String {
+    format!(
+        "{}{SKILL_BODY}",
+        written_frontmatter(RESERVED_SKILL_NAME, SKILL_DESCRIPTION)
+    )
+}
 
 /// The `groups` and `toolGroups` members a service that declares groups adds to its `catalog()`.
 pub(super) fn catalog_members(service: &ServiceDef) -> TokenStream {
@@ -442,6 +458,9 @@ fn held() -> TokenStream {
 }
 
 fn tool_list() -> TokenStream {
+    let list_description = LIST_GROUPS_DESCRIPTION;
+    let enable_description = ENABLE_GROUP_DESCRIPTION;
+    let disable_description = DISABLE_GROUP_DESCRIPTION;
     quote! {
         /// The three tools that turn a group on and off, for the groups in `held`.
         fn group_tools(held: &[HeldGroup]) -> [::serde_json::Value; 3] {
@@ -455,7 +474,7 @@ fn tool_list() -> TokenStream {
             [
                 ::serde_json::json!({
                     "annotations": { "readOnlyHint": true },
-                    "description": "Some tools of this server are in groups that are off. This tool answers each group, what it holds, its tools, and whether it is on for you. To use a tool of a group, call mcp_enable_group with the group. Its tools are then in your list of tools.",
+                    "description": #list_description,
                     "inputSchema": {
                         "additionalProperties": false,
                         "properties": {},
@@ -466,13 +485,13 @@ fn tool_list() -> TokenStream {
                     "title": "Mcp List Groups",
                 }),
                 ::serde_json::json!({
-                    "description": "Turns one group on for you. Its tools are then in your list of tools.",
+                    "description": #enable_description,
                     "inputSchema": chosen,
                     "name": "mcp_enable_group",
                     "title": "Mcp Enable Group",
                 }),
                 ::serde_json::json!({
-                    "description": "Turns one group off for you. Its tools leave your list of tools.",
+                    "description": #disable_description,
                     "inputSchema": chosen,
                     "name": "mcp_disable_group",
                     "title": "Mcp Disable Group",
@@ -569,7 +588,7 @@ fn skill() -> TokenStream {
     let name = RESERVED_SKILL_NAME;
     let uri = format!("skill://{name}/SKILL.md");
     let description = SKILL_DESCRIPTION;
-    let head = format!("{}{SKILL_BODY}", written_frontmatter(name, description));
+    let head = skill_head();
     quote! {
         /// The entry of `skills/list` for the skill that teaches the groups.
         fn group_skill_entry() -> ::serde_json::Value {
