@@ -72,7 +72,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
     let writer_types = writer::types();
     let writer_functions = writer::functions();
     let listen_types = listen::types();
-    let listen_functions = listen::functions();
+    let listen_functions = listen::functions(grouped);
     let listen_streaming = listen::streaming();
     quote! {
         #[doc = #macro_doc]
@@ -892,6 +892,11 @@ fn discovery() -> TokenStream {
                 if let ::core::option::Option::Some(::serde_json::Value::Object(resources)) = capabilities.get_mut("resources") {
                     resources.insert("listChanged".to_owned(), ::serde_json::Value::Bool(true));
                     resources.insert("subscribe".to_owned(), ::serde_json::Value::Bool(true));
+                }
+                if tools_listed(endpoint) {
+                    if let ::core::option::Option::Some(::serde_json::Value::Object(tools)) = capabilities.get_mut("tools") {
+                        tools.insert("listChanged".to_owned(), ::serde_json::Value::Bool(true));
+                    }
                 }
             }
             if !extensions.is_empty() {

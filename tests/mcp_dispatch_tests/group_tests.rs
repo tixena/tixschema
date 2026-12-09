@@ -8,6 +8,7 @@ use crate::support::{
     INTERNAL_ERROR, Lines, Recorded, assert_error, assert_result, assert_valid, block_on, call, id,
     request, server_info, through,
 };
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use serde_json::{Value, json};
 
@@ -452,4 +453,186 @@ fn an_endpoint_of_two_services_is_served_over_http_and_denies_a_caller_it_does_n
         let refused = serve(&listing, Some(&denied));
         assert!(matches!(refused.status(), 401 | 403), "{denied:?}");
     }
+}
+
+fn listening_to(
+    caller: &Caller,
+    asked: &Value,
+    changes: Vec<lookup_mcp::McpChange>,
+    lines: &Lines,
+) -> Value {
+    let mut queue = VecDeque::from(changes);
+    let mut source = async || queue.pop_front();
+    let text = block_on(lookup_mcp::answer_listening(
+        &asked.to_string(),
+        &Library::default(),
+        |_call| caller.clone(),
+        lines,
+        &lookup_mcp::McpInFlight::default(),
+        &mut source,
+    ))
+    .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn listen_for(filter: &Value) -> Value {
+    let asked = request(
+        &id(1),
+        "subscriptions/listen",
+        json!({ "notifications": filter }),
+    );
+    assert_valid("SubscriptionsListenRequest", &asked);
+    asked
+}
+
+fn written(lines: &Lines) -> Vec<Value> {
+    lines
+        .written()
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn acknowledged(notifications: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/subscriptions/acknowledged",
+        "params": {
+            "_meta": { "io.modelcontextprotocol/subscriptionId": 1_u64 },
+            "notifications": notifications,
+        },
+    })
+}
+
+fn tools_changed() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/tools/list_changed",
+        "params": { "_meta": { "io.modelcontextprotocol/subscriptionId": 1_u64 } },
+    })
+}
+
+#[test]
+fn a_tool_list_change_is_written_to_a_stream_that_asked_for_it() {
+    let asked = listen_for(&json!({ "toolsListChanged": true }));
+    let lines = Lines::default();
+    let answered = listening_to(
+        &caller(),
+        &asked,
+        vec![
+            lookup_mcp::McpChange::ToolsListChanged,
+            lookup_mcp::McpChange::ToolsListChanged,
+        ],
+        &lines,
+    );
+    let notifications = written(&lines);
+    assert_eq!(
+        notifications,
+        vec![
+            acknowledged(&json!({ "toolsListChanged": true })),
+            tools_changed(),
+            tools_changed(),
+        ]
+    );
+    assert_valid("SubscriptionsAcknowledgedNotification", &notifications[0]);
+    assert_valid("ToolListChangedNotification", &notifications[1]);
+    assert_valid("SubscriptionsListenResultResponse", &answered);
+}
+
+#[test]
+fn a_tool_list_change_is_written_to_no_stream_that_did_not_ask_for_it() {
+    let asked = listen_for(&json!({ "resourcesListChanged": true }));
+    let lines = Lines::default();
+    listening_to(
+        &caller(),
+        &asked,
+        vec![lookup_mcp::McpChange::ToolsListChanged],
+        &lines,
+    );
+    assert_eq!(written(&lines), vec![acknowledged(&json!({}))]);
+}
+
+#[test]
+fn the_prompt_list_is_still_never_acknowledged_in_a_grouped_module() {
+    let asked = listen_for(&json!({ "toolsListChanged": true, "promptsListChanged": true }));
+    let lines = Lines::default();
+    listening_to(&caller(), &asked, Vec::new(), &lines);
+    assert_eq!(
+        written(&lines),
+        vec![acknowledged(&json!({ "toolsListChanged": true }))]
+    );
+}
+
+#[test]
+fn a_tool_list_filter_that_is_not_a_boolean_is_refused_and_nothing_is_written() {
+    let mut asked = listen_for(&json!({}));
+    asked["params"]["notifications"] = json!({ "toolsListChanged": "yes" });
+    let lines = Lines::default();
+    let refused = listening_to(&caller(), &asked, Vec::new(), &lines);
+    assert_error("JSONRPCErrorResponse", &refused);
+    assert_eq!(refused["error"]["code"], -32_602_i64);
+    assert_eq!(
+        refused["error"]["message"],
+        "Invalid params: `toolsListChanged` is not a boolean"
+    );
+    assert_eq!(lines.written(), Vec::<String>::new());
+}
+
+#[test]
+fn server_discover_announces_the_tool_list_only_through_the_listening_entry_points() {
+    let asked = request(&id(1), "server/discover", json!({}));
+    let mut queue = VecDeque::<lookup_mcp::McpChange>::new();
+    let mut source = async || queue.pop_front();
+    let listening: Value = serde_json::from_str(
+        &block_on(lookup_mcp::answer_listening(
+            &asked.to_string(),
+            &Library::default(),
+            |_call| caller(),
+            &Lines::default(),
+            &lookup_mcp::McpInFlight::default(),
+            &mut source,
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_result("DiscoverResult", &listening);
+    assert_eq!(
+        listening["result"]["capabilities"]["tools"],
+        json!({ "listChanged": true })
+    );
+    let plain = ask(&caller(), &asked).unwrap();
+    assert_eq!(plain["result"]["capabilities"]["tools"], json!({}));
+}
+
+#[test]
+fn over_http_a_tool_list_change_is_written_as_an_event() {
+    let asked = listen_for(&json!({ "toolsListChanged": true }));
+    let mut queue = VecDeque::from([lookup_mcp::McpChange::ToolsListChanged]);
+    let mut source = async || queue.pop_front();
+    let settings = lookup_mcp::McpHttpSettings::new(&[], None);
+    let response = through(|stream: &Recorded| {
+        block_on(lookup_mcp::answer_http_listening(
+            &asking(&asked),
+            &settings,
+            stream,
+            &Library::default(),
+            async |_request, _call| Ok(lookup_mcp::McpAdmitted::new(caller())),
+            &mut source,
+        ))
+    });
+    assert_eq!(response.status(), 200);
+    let body = String::from_utf8(response.body().to_vec()).unwrap();
+    let events: Vec<Value> = body
+        .split_terminator("\n\n")
+        .map(|event| {
+            serde_json::from_str(event.strip_prefix("event: message\ndata: ").unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        events[0],
+        acknowledged(&json!({ "toolsListChanged": true }))
+    );
+    assert_eq!(events[1], tools_changed());
+    assert_valid("ToolListChangedNotification", &events[1]);
+    assert_eq!(events.len(), 3);
 }
