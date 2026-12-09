@@ -199,7 +199,29 @@ impl document_mcp::McpGroupState<RequestContext> for GroupStore {
 
 `seen(&self, ctx)` has a default that does nothing; the dispatcher calls it once for each request that carries an `id` and passes the checks of the protocol, whatever its method, before the request is answered (a notification, and a message the protocol checks refuse, do not call it). The dispatcher also answers three tools, listed ahead of the others whenever at least one group of the endpoint holds a tool: `mcp_list_groups` answers each group with its description, its tools and whether it is on for the caller, and `mcp_enable_group` and `mcp_disable_group` take `{"group": "lookups"}`, call `set`, and answer `{"on": [...]}`, the groups that are on after the call, in name order. A group name the endpoint does not hold answers `isError: true` with the `failed-validation` fault naming `group`, and calls no `set`; a `set` that fails answers `isError: true` with the text `The group could not be turned on.` or `The group could not be turned off.`, and an `enabled` that fails answers the JSON-RPC error `-32603` to `tools/list` and to `mcp_list_groups`. A name `enabled` answers that the endpoint does not hold is ignored. The list answers `"ttlMs": 0` and `"cacheScope": "private"`.
 
-A group only decides what `tools/list` offers: a `tools/call` of a tool whose group is off runs the handler and answers what it answers, with no call to `enabled` or `set`, and the Rust client calls it with no `mcp_enable_group`. `server/discover` answers as it does for a service with no group.
+A group only decides what `tools/list` offers: a `tools/call` of a tool whose group is off runs the handler and answers what it answers, with no call to `enabled` or `set`, and the Rust client calls it with no `mcp_enable_group`. The dispatcher also answers a skill, `mcp-tool-groups` (a name no operation may take), whenever at least one group of the endpoint holds a tool. `skills/list` puts its entry first, ahead of the skills of the services, with `"resources": "dynamic"`, and the answer is `"ttlMs": 0` and `"cacheScope": "private"`; `skills/get` answers that entry by `name` or by `uri`; and `resources/read` of `skill://mcp-tool-groups/SKILL.md` answers one `text/markdown` content, built for the caller: one row for each group `mcp_list_groups` answers for that caller, in name order, with the group's description (a `|` written `\|`, a line break a space) and its tools, so a tool the caller's scopes leave out, and a group left with none, are not in the table. Any other path under `skill://mcp-tool-groups/` answers `Resource not found`. For the sample service the text is:
+
+```markdown
+---
+name: mcp-tool-groups
+description: "How to find and turn on the tools of this server. Some of its tools are in groups that are off. Read this before you say that a tool is missing."
+---
+
+# Some tools of this server are in groups
+
+Some tools of this server are always in your list. The others are in groups, and a group is off until you turn it on.
+
+1. Call `mcp_list_groups`. It answers each group, what it holds, its tools, and whether it is on.
+2. Call `mcp_enable_group` with the group you need. Its tools are then in your list of tools.
+3. Call the tool.
+4. Call `mcp_disable_group` when you need the group no more. A group stays on for your next conversations.
+
+| Group | What it holds | Tools |
+|---|---|---|
+| `lookups` | Finds a document by its identifier. | `lookup-document` |
+```
+
+`server/discover` adds `"resources": {}` to the capabilities and `"io.modelcontextprotocol/skills": {}` to their extensions where the endpoint has this skill and no service added them; otherwise it answers as it does for a service with no group.
 
 In an endpoint of several services a group is the union of the groups of that name: `mcp_list_groups` answers it once, with the tools of every service in the endpoint's order. `McpEndpoint::new` of a grouped module takes the groups of each service as a third argument (`&[DocumentServiceSchema::MCP_GROUPS, BillingServiceSchema::MCP_GROUPS]`) and, in a `const` endpoint, stops the build when no service writes the description of a group (`evaluation panicked: lookups`, inside `group_without_description`), when two services write different descriptions of one group (inside `group_with_two_descriptions`; the same text twice builds), and, in the `McpEndpoint::new` of a module with no group, when handed the names of a service that declares one (inside `groups_need_a_grouped_endpoint`). A service that serves alone needs no description, and its group answers with none.
 

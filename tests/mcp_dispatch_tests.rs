@@ -58,6 +58,10 @@ mod group_client_tests;
 mod group_tests;
 
 #[cfg(test)]
+#[path = "mcp_dispatch_tests/group_skill_tests.rs"]
+mod group_skill_tests;
+
+#[cfg(test)]
 #[path = "mcp_dispatch_tests/scope_list_tests.rs"]
 mod scope_list_tests;
 

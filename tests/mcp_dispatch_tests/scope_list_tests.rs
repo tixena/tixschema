@@ -3,6 +3,7 @@
 
 use crate::DocumentServiceSchema;
 use crate::document_mcp::{self, McpCall, McpHttpRequest, McpHttpSettings};
+use crate::group_skill_tests::{SKILL_URI, text_with};
 use crate::groups::{Caller, Library};
 use crate::http_tests::{ORIGIN, body_of, post};
 use crate::lookup_mcp;
@@ -490,5 +491,39 @@ fn the_stdio_entry_point_of_a_grouped_module_lists_every_tool() {
     assert_eq!(
         names(&listed),
         [&THREE[..], &["get-version", "lookup-document"]].concat()
+    );
+}
+
+fn skill_text(scopes: Option<&[&str]>) -> String {
+    let read = visited(
+        scopes,
+        &[],
+        &request(&id(4), "resources/read", json!({ "uri": SKILL_URI })),
+    );
+    read["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn the_table_of_the_skill_has_neither_the_tool_a_caller_may_not_use_nor_a_group_left_with_none() {
+    assert_eq!(
+        skill_text(Some(&["archive:read"][..])),
+        text_with(&[
+            "| `archive` | Reads the archive. | `open-archive` |\n",
+            "| `lookups` | Finds a document by its identifier. | `list-stacks` |\n",
+        ])
+    );
+    assert_eq!(
+        skill_text(Some(&[][..])),
+        text_with(&["| `lookups` | Finds a document by its identifier. | `list-stacks` |\n"])
+    );
+    assert_eq!(
+        skill_text(None),
+        text_with(&[
+            "| `archive` | Reads the archive. | `open-archive` |\n",
+            "| `lookups` | Finds a document by its identifier. | `lookup-document`, `find-stack`, `list-stacks` |\n",
+        ])
     );
 }

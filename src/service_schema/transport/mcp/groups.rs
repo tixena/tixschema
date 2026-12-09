@@ -2,9 +2,25 @@
 //! that turn a group on and off, and the `tools/list` answered for each caller.
 
 use crate::service_schema::parse::ServiceDef;
+use crate::service_schema::skills::{RESERVED_SKILL_NAME, written_frontmatter};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Ident;
+
+const SKILL_DESCRIPTION: &str = "How to find and turn on the tools of this server. Some of its tools are in groups that are off. Read this before you say that a tool is missing.";
+
+const SKILL_BODY: &str = "# Some tools of this server are in groups
+
+Some tools of this server are always in your list. The others are in groups, and a group is off until you turn it on.
+
+1. Call `mcp_list_groups`. It answers each group, what it holds, its tools, and whether it is on.
+2. Call `mcp_enable_group` with the group you need. Its tools are then in your list of tools.
+3. Call the tool.
+4. Call `mcp_disable_group` when you need the group no more. A group stays on for your next conversations.
+
+| Group | What it holds | Tools |
+|---|---|---|
+";
 
 /// The `groups` and `toolGroups` members a service that declares groups adds to its `catalog()`.
 pub(super) fn catalog_members(service: &ServiceDef) -> TokenStream {
@@ -82,8 +98,10 @@ pub(super) fn functions(module: &Ident) -> TokenStream {
     let tools = tool_list();
     let listing = listing();
     let calling = calling(module);
+    let skill = skill();
     quote! {
         #held
+        #skill
         #tools
         #listing
         #calling
@@ -265,6 +283,95 @@ fn listing() -> TokenStream {
     }
 }
 
+fn skill() -> TokenStream {
+    let name = RESERVED_SKILL_NAME;
+    let uri = format!("skill://{name}/SKILL.md");
+    let description = SKILL_DESCRIPTION;
+    let head = format!("{}{SKILL_BODY}", written_frontmatter(name, description));
+    quote! {
+        /// The entry of `skills/list` for the skill that teaches the groups.
+        fn group_skill_entry() -> ::serde_json::Value {
+            ::serde_json::json!({
+                "uri": #uri,
+                "frontmatter": { "name": #name, "description": #description },
+                "resources": "dynamic",
+            })
+        }
+
+        /// Whether the endpoint has the skill of the groups and the request names it.
+        fn names_group_skill(endpoint: &McpEndpoint, named: ::core::option::Option<&str>) -> bool {
+            named.is_some_and(|named| named == #name || named == #uri) && tools_listed(endpoint)
+        }
+
+        /// A cell of the skill's table on one line, with each `|` escaped.
+        fn table_cell(text: &str) -> ::std::string::String {
+            text.replace("\r\n", " ").replace(['\n', '\r'], " ").replace('|', "\\|")
+        }
+
+        /// The text of the skill for the caller whose groups are `held`.
+        fn group_skill_text(held: &[HeldGroup]) -> ::std::string::String {
+            let mut text = ::std::string::String::from(#head);
+            for group in held {
+                let tools: ::std::vec::Vec<::std::string::String> =
+                    group.tools.iter().map(|tool| ::std::format!("`{tool}`")).collect();
+                text.push_str(&::std::format!(
+                    "| `{}` | {} | {} |\n",
+                    group.name,
+                    table_cell(group.description.as_deref().unwrap_or_default()),
+                    tools.join(", "),
+                ));
+            }
+            text
+        }
+
+        /// What `skills/get` and `resources/read` answer for the skill of the groups, or `None`
+        /// for any other request.
+        fn put_group_skill(
+            request: &::serde_json::Value,
+            endpoint: &McpEndpoint,
+            scopes: ::core::option::Option<&[::std::string::String]>,
+        ) -> ::core::option::Option<::serde_json::Value> {
+            let params = &request["params"];
+            match request["method"].as_str().unwrap_or_default() {
+                "skills/get" if names_group_skill(endpoint, params["name"].as_str().or(params["uri"].as_str())) => {
+                    ::core::option::Option::Some(::serde_json::json!({
+                        "resultType": "complete",
+                        "skill": group_skill_entry(),
+                        "ttlMs": 0_u64,
+                        "cacheScope": "private",
+                    }))
+                }
+                "resources/read" if params["uri"] == #uri && tools_listed(endpoint) => {
+                    ::core::option::Option::Some(::serde_json::json!({
+                        "resultType": "complete",
+                        "contents": [{
+                            "uri": #uri,
+                            "mimeType": "text/markdown",
+                            "text": group_skill_text(&held_groups(endpoint, scopes)),
+                        }],
+                        "ttlMs": 0_u64,
+                        "cacheScope": "private",
+                    }))
+                }
+                _ => ::core::option::Option::None,
+            }
+        }
+
+        /// `skills/list` of an endpoint with groups: the skill of the groups ahead of the rest.
+        fn listed_skills(endpoint: &McpEndpoint) -> ::serde_json::Value {
+            let mut listed = listed(endpoint, "skills");
+            if tools_listed(endpoint) {
+                if let ::core::option::Option::Some(items) = listed["skills"].as_array_mut() {
+                    items.insert(0, group_skill_entry());
+                }
+                listed["ttlMs"] = ::serde_json::json!(0_u64);
+                listed["cacheScope"] = ::serde_json::json!("private");
+            }
+            listed
+        }
+    }
+}
+
 fn calling(module: &Ident) -> TokenStream {
     quote! {
         /// `mcp_enable_group` (`on`) or `mcp_disable_group`: the groups that are on afterwards.
@@ -325,6 +432,7 @@ fn calling(module: &Ident) -> TokenStream {
         {
             let params = &request["params"];
             match request["method"].as_str().unwrap_or_default() {
+                "skills/get" | "resources/read" => put_group_skill(request, endpoint, scopes).map(::core::result::Result::Ok),
                 "tools/list" => ::core::option::Option::Some(listed_for(endpoint, ctx, scopes).await),
                 "tools/call" => match params["name"].as_str().unwrap_or_default() {
                     "mcp_list_groups" => ::core::option::Option::Some(listed_groups(endpoint, ctx, scopes).await),

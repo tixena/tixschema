@@ -888,6 +888,10 @@ fn discovery() -> TokenStream {
                     }
                 }
             }
+            if tools_listed(endpoint) {
+                capabilities.entry("resources").or_insert_with(|| ::serde_json::json!({}));
+                extensions.entry("io.modelcontextprotocol/skills").or_insert_with(|| ::serde_json::json!({}));
+            }
             if listens {
                 if let ::core::option::Option::Some(::serde_json::Value::Object(resources)) = capabilities.get_mut("resources") {
                     resources.insert("listChanged".to_owned(), ::serde_json::Value::Bool(true));
@@ -979,6 +983,21 @@ fn filtered_tools_list() -> TokenStream {
     }
 }
 
+/// The expressions that answer `tools/list` and `skills/list` ahead of a service.
+fn list_methods(grouped: bool) -> (TokenStream, TokenStream) {
+    if grouped {
+        (
+            quote! { "tools/list" => return Begun::Routed(request), },
+            quote! { listed_skills(server.endpoint()) },
+        )
+    } else {
+        (
+            quote! { "tools/list" => ::core::result::Result::Ok(listed_tools(server)), },
+            quote! { listed(server.endpoint(), "skills") },
+        )
+    }
+}
+
 /// `serve`, and what it does ahead of asking a service.
 fn serving(module: &Ident, grouped: bool) -> TokenStream {
     let (settle, begun_parameters) = if grouped {
@@ -989,11 +1008,7 @@ fn serving(module: &Ident, grouped: bool) -> TokenStream {
             quote! { text: &str, server: &McpServer<'_>, listens: bool },
         )
     };
-    let tools_list = if grouped {
-        quote! { "tools/list" => return Begun::Routed(request), }
-    } else {
-        quote! { "tools/list" => ::core::result::Result::Ok(listed_tools(server)), }
-    };
+    let (tools_list, skills_list) = list_methods(grouped);
     let filtered_list = (!grouped).then(filtered_tools_list);
     quote! {
         #filtered_list
@@ -1023,7 +1038,7 @@ fn serving(module: &Ident, grouped: bool) -> TokenStream {
                     ::core::result::Result::Ok(listed(server.endpoint(), "resourceTemplates"))
                 }
                 "prompts/list" => ::core::result::Result::Ok(listed(server.endpoint(), "prompts")),
-                "skills/list" => ::core::result::Result::Ok(listed(server.endpoint(), "skills")),
+                "skills/list" => ::core::result::Result::Ok(#skills_list),
                 "resources/list" => return Begun::Routed(request),
                 "subscriptions/listen" if listens => return Begun::Routed(request),
                 method @ ("tasks/get" | "tasks/cancel" | "tasks/update") if tasked(server.endpoint()) => {
