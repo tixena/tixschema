@@ -181,8 +181,13 @@ macro_rules! rust_auth_answer {
             &[ORIGIN],
             (row.scheme == Scheme::Oauth).then_some(oauth),
         );
-        let denied = |decision: Decision| -> Result<$module::McpAdmitted<()>, $module::McpDenied> {
+        let denied = |decision: Decision,
+                      scoped: bool|
+         -> Result<$module::McpAdmitted<()>, $module::McpDenied> {
             match decision {
+                Decision::Admit if scoped => {
+                    Ok($module::McpAdmitted::new(()).with_scopes(Vec::new()))
+                }
                 Decision::Admit => Ok($module::McpAdmitted::new(())),
                 Decision::Forbidden => Err($module::McpDenied::Forbidden),
                 Decision::Named(name) => Ok($module::McpAdmitted::named((), name)),
@@ -194,7 +199,7 @@ macro_rules! rust_auth_answer {
                 }
             }
         };
-        let answered = match row.scheme {
+        let answer = |scoped: bool| match row.scheme {
             Scheme::Oauth => crate::mcp_streams::through(|stream| {
                 $drive($module::answer_http(
                     &asked,
@@ -205,7 +210,7 @@ macro_rules! rust_auth_answer {
                         let name = request.mcp_name();
                         let method = request.header("mcp-method").unwrap_or_default();
                         let needed = <$schema>::mcp_scopes(method, name.as_deref());
-                        denied(decide_oauth(request.bearer_token(), needed))
+                        denied(decide_oauth(request.bearer_token(), needed), scoped)
                     },
                 ))
             }),
@@ -216,10 +221,13 @@ macro_rules! rust_auth_answer {
                     stream,
                     &$svc,
                     async |request: &$module::McpHttpRequest, _call: $module::McpCall| {
-                        denied(decide_keys(
-                            request.header("x-api-key"),
-                            request.header("x-api-secret"),
-                        ))
+                        denied(
+                            decide_keys(
+                                request.header("x-api-key"),
+                                request.header("x-api-secret"),
+                            ),
+                            scoped,
+                        )
                     },
                 ))
             }),
@@ -230,11 +238,16 @@ macro_rules! rust_auth_answer {
                     stream,
                     &$svc,
                     async |request: &$module::McpHttpRequest, _call: $module::McpCall| {
-                        denied(decide_organization(request.header("x-organization")))
+                        denied(
+                            decide_organization(request.header("x-organization")),
+                            scoped,
+                        )
                     },
                 ))
             }),
         };
+        let answered = answer(false);
+        assert_eq!(answer(true).status(), answered.status());
         (
             answered.status(),
             answered.headers().to_vec(),

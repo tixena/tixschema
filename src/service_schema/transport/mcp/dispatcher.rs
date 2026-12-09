@@ -128,6 +128,7 @@ fn catalog(
     let listed_prompts = prompts::catalog_prompts(service);
     let (resources, templates) = (parts.resources, parts.templates);
     let grouping = groups::catalog_members(service);
+    let tool_scopes = tool_scopes(service);
     quote! {
         /// Everything the list methods answer for this service, fixed at compile time.
         pub fn catalog() -> ::serde_json::Value {
@@ -137,12 +138,31 @@ fn catalog(
                 "skills": $crate::#schema::mcp_skills(),
                 "tools": $crate::#schema::mcp_tools(),
                 #grouping
+                #tool_scopes
                 #listed_prompts
                 "resources": [#(#resources),*],
                 "resourceTemplates": [#(#templates),*],
             })
         }
     }
+}
+
+/// The `toolScopes` member a service whose tools declare scopes adds to its `catalog()`.
+fn tool_scopes(service: &ServiceDef) -> TokenStream {
+    let tools: Vec<TokenStream> = service
+        .operations
+        .iter()
+        .filter(|operation| operation.is_mcp_tool() && !operation.mcp.scopes.is_empty())
+        .map(|operation| {
+            let name = operation.mcp_tool_name();
+            let scopes = operation.mcp.scopes.iter().map(|(scope, _)| scope);
+            quote! { #name: [#(#scopes),*] }
+        })
+        .collect();
+    if tools.is_empty() {
+        return TokenStream::new();
+    }
+    quote! { "toolScopes": { #(#tools),* }, }
 }
 
 fn route(
@@ -890,6 +910,24 @@ fn discovery() -> TokenStream {
             result
         }
 
+        /// Whether the caller holds every scope `tool` of `catalog` needs. Where `scopes` is `None`
+        /// the caller's scopes are not known and every tool is held.
+        fn tool_held(catalog: &::serde_json::Value, tool: &::serde_json::Value, scopes: ::core::option::Option<&[::std::string::String]>) -> bool {
+            let ::core::option::Option::Some(held) = scopes else {
+                return true;
+            };
+            let ::core::option::Option::Some(needed) = tool["name"]
+                .as_str()
+                .and_then(|name| catalog["toolScopes"].get(name))
+                .and_then(::serde_json::Value::as_array)
+            else {
+                return true;
+            };
+            needed
+                .iter()
+                .all(|scope| scope.as_str().is_some_and(|needed| held.iter().any(|given| given == needed)))
+        }
+
         /// What the catalogs hold under `key`, one after the other, as a list result.
         fn listed(endpoint: &McpEndpoint, key: &str) -> ::serde_json::Value {
             let mut items = ::std::vec::Vec::new();
@@ -909,6 +947,33 @@ fn discovery() -> TokenStream {
     }
 }
 
+/// `listed_tools`, which only a module with no group writes: a group answers its own list.
+fn filtered_tools_list() -> TokenStream {
+    quote! {
+        /// The `tools/list` of the endpoint. Where `admit` gave the caller's scopes it leaves
+        /// out each tool that needs a scope outside them, and is private.
+        fn listed_tools(server: &McpServer<'_>) -> ::serde_json::Value {
+            let ::core::option::Option::Some(scopes) = server.scopes() else {
+                return listed(server.endpoint(), "tools");
+            };
+            let mut items = ::std::vec::Vec::new();
+            for catalog in server.endpoint().catalogs() {
+                let catalog = catalog();
+                if let ::core::option::Option::Some(::serde_json::Value::Array(offered)) = catalog.get("tools") {
+                    items.extend(offered.iter().filter(|tool| tool_held(&catalog, tool, ::core::option::Option::Some(scopes))).cloned());
+                }
+            }
+            ::serde_json::json!({
+                "resultType": "complete",
+                "tools": items,
+                "ttlMs": LISTED_FOR_MS,
+                "cacheScope": "private",
+            })
+        }
+
+    }
+}
+
 /// `serve`, and what it does ahead of asking a service.
 fn serving(module: &Ident, grouped: bool) -> TokenStream {
     let (settle, begun_parameters) = if grouped {
@@ -922,9 +987,11 @@ fn serving(module: &Ident, grouped: bool) -> TokenStream {
     let tools_list = if grouped {
         quote! { "tools/list" => return Begun::Routed(request), }
     } else {
-        quote! { "tools/list" => ::core::result::Result::Ok(listed(server.endpoint(), "tools")), }
+        quote! { "tools/list" => ::core::result::Result::Ok(listed_tools(server)), }
     };
+    let filtered_list = (!grouped).then(filtered_tools_list);
     quote! {
+        #filtered_list
         /// Everything `serve` does ahead of asking a service.
         fn begun(#begun_parameters) -> Begun {
             let request = match read_request(text) {
@@ -1016,6 +1083,25 @@ fn serving(module: &Ident, grouped: bool) -> TokenStream {
 }
 
 /// What a grouped entry point adds to the bound of its `Ctx`.
+/// The parameter through which a grouped module's `put_to_services` and `put_to_service` receive
+/// the scopes `admit` gave.
+fn scopes_parameter(grouped: bool) -> TokenStream {
+    if grouped {
+        quote! { scopes: ::core::option::Option<&[::std::string::String]>, }
+    } else {
+        TokenStream::new()
+    }
+}
+
+/// The argument for `scopes_parameter`, `held` being the scopes of the request.
+fn scopes_argument(grouped: bool, held: &TokenStream) -> TokenStream {
+    if grouped {
+        quote! { , #held }
+    } else {
+        TokenStream::new()
+    }
+}
+
 fn grouped_bound(grouped: bool) -> TokenStream {
     if grouped {
         quote! { + McpGrouped }
@@ -1062,6 +1148,7 @@ fn route_type() -> TokenStream {
 /// `serve`, and what it does around the services it asks.
 fn routing(grouped: bool) -> TokenStream {
     let bound = grouped_bound(grouped);
+    let scopes_parameter = scopes_parameter(grouped);
     let (started_parameters, begun_call) = if grouped {
         (
             quote! { text: &str, in_flight: ::core::option::Option<&McpInFlight> },
@@ -1080,7 +1167,7 @@ fn routing(grouped: bool) -> TokenStream {
     };
     let by_groups = grouped.then(|| {
         quote! {
-            if let ::core::option::Option::Some(answered) = put_to_groups(request, endpoint, ctx).await {
+            if let ::core::option::Option::Some(answered) = put_to_groups(request, endpoint, ctx, scopes).await {
                 return ::core::option::Option::Some(answered);
             }
         }
@@ -1112,6 +1199,7 @@ fn routing(grouped: bool) -> TokenStream {
             request: &::serde_json::Value,
             endpoint: &McpEndpoint,
             ctx: &Ctx,
+            #scopes_parameter
             route: &(dyn for<'request> ::core::ops::Fn(&'request Ctx, usize, &'request str, &'request ::serde_json::Value) -> ::core::pin::Pin<
                 ::std::boxed::Box<dyn ::core::future::Future<Output = ::core::option::Option<
                     ::core::result::Result<::serde_json::Value, ::serde_json::Value>,
@@ -1168,6 +1256,7 @@ fn routing(grouped: bool) -> TokenStream {
 fn serve_fns(grouped: bool) -> TokenStream {
     let route_type = route_type();
     let bound = grouped_bound(grouped);
+    let none = scopes_argument(grouped, &quote! { ::core::option::Option::None });
     let started = started_call(
         grouped,
         &quote! { server },
@@ -1250,7 +1339,7 @@ fn serve_fns(grouped: bool) -> TokenStream {
             let answered = if request["method"] == "subscriptions/listen" {
                 Driven::new(&call, host.writer(), listening(&request, &call, server.endpoint(), changes)).await
             } else {
-                Driven::new(&call, host.writer(), put_to_services(&request, server.endpoint(), &ctx, route)).await
+                Driven::new(&call, host.writer(), put_to_services(&request, server.endpoint(), &ctx #none, route)).await
             };
             finished(&request, &call, answered, server)
         }
@@ -1259,6 +1348,7 @@ fn serve_fns(grouped: bool) -> TokenStream {
 
 fn answer(contract: &Ident, grouped: bool) -> TokenStream {
     let bound = grouped_bound(grouped);
+    let none = scopes_argument(grouped, &quote! { ::core::option::Option::None });
     let alone = put_to_alone(contract, grouped);
     let started = started_call(
         grouped,
@@ -1340,7 +1430,7 @@ fn answer(contract: &Ident, grouped: bool) -> TokenStream {
             let answered = if request["method"] == "subscriptions/listen" {
                 Driven::new(&call, writer, listening(&request, &call, &ALONE, changes)).await
             } else {
-                Driven::new(&call, writer, put_to_service(&request, svc, &ctx)).await
+                Driven::new(&call, writer, put_to_service(&request, svc, &ctx #none)).await
             };
             finished(&request, &call, answered, &alone())
         }
@@ -1351,9 +1441,10 @@ fn answer(contract: &Ident, grouped: bool) -> TokenStream {
 /// `put_to_services` for this service alone.
 fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
     let bound = grouped_bound(grouped);
+    let scopes_parameter = scopes_parameter(grouped);
     let by_groups = grouped.then(|| {
         quote! {
-            if let ::core::option::Option::Some(answered) = put_to_groups(request, &ALONE, ctx).await {
+            if let ::core::option::Option::Some(answered) = put_to_groups(request, &ALONE, ctx, scopes).await {
                 return ::core::option::Option::Some(answered);
             }
         }
@@ -1364,6 +1455,7 @@ fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
             request: &::serde_json::Value,
             svc: &Svc,
             ctx: &Ctx,
+            #scopes_parameter
         ) -> ::core::option::Option<::core::result::Result<::serde_json::Value, ::serde_json::Value>>
         where
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
@@ -1390,6 +1482,7 @@ fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
 /// `answer_http` and its core.
 fn answer_http_fns(contract: &Ident, grouped: bool) -> TokenStream {
     let bound = grouped_bound(grouped);
+    let held = scopes_argument(grouped, &quote! { server.scopes() });
     let seen = http_seen(grouped, &quote! { &server });
     let started = started_call(
         grouped,
@@ -1453,13 +1546,17 @@ fn answer_http_fns(contract: &Ident, grouped: bool) -> TokenStream {
                 return ::core::option::Option::Some(refused);
             }
             let call = McpCall::of_body(request);
-            let McpAdmitted { ctx, server_name } = match admit(request, call.clone()).await {
+            let McpAdmitted { ctx, scopes, server_name } = match admit(request, call.clone()).await {
                 ::core::result::Result::Ok(admitted_as) => admitted_as,
                 ::core::result::Result::Err(denied) => return ::core::option::Option::Some(denial_response(&denied, settings, request)),
             };
             let server = match &server_name {
                 ::core::option::Option::Some(name) => alone().named_by_caller(name),
                 ::core::option::Option::None => alone(),
+            };
+            let server = match &scopes {
+                ::core::option::Option::Some(held) => server.scoped(held),
+                ::core::option::Option::None => server,
             };
             match admitted(request, listens, &ALONE) {
                 ::core::result::Result::Err(refused) => ::core::option::Option::Some(refused),
@@ -1472,7 +1569,7 @@ fn answer_http_fns(contract: &Ident, grouped: bool) -> TokenStream {
                                 if asked_request["method"] == "subscriptions/listen" {
                                     listening(&asked_request, &call, &ALONE, changes).await
                                 } else {
-                                    put_to_service(&asked_request, svc, &ctx).await
+                                    put_to_service(&asked_request, svc, &ctx #held).await
                                 }
                             };
                             http_answer(&asked_request, &call, stream, &server, work).await
@@ -1508,18 +1605,27 @@ fn admitted_type() -> TokenStream {
         #[derive(Clone, Debug)]
         pub struct McpAdmitted<Ctx> {
             ctx: Ctx,
+            scopes: ::core::option::Option<::std::vec::Vec<::std::string::String>>,
             server_name: ::core::option::Option<::std::string::String>,
         }
 
         impl<Ctx> McpAdmitted<Ctx> {
             /// Answers as `server_name`, with every public answer of the request made private.
             pub const fn named(ctx: Ctx, server_name: ::std::string::String) -> Self {
-                Self { ctx, server_name: ::core::option::Option::Some(server_name) }
+                Self { ctx, scopes: ::core::option::Option::None, server_name: ::core::option::Option::Some(server_name) }
             }
 
             /// Answers as the name of the server.
             pub const fn new(ctx: Ctx) -> Self {
-                Self { ctx, server_name: ::core::option::Option::None }
+                Self { ctx, scopes: ::core::option::Option::None, server_name: ::core::option::Option::None }
+            }
+
+            /// The scopes the caller holds. `tools/list` then leaves out each tool that needs a
+            /// scope outside them, and is answered as private.
+            #[must_use]
+            pub fn with_scopes(mut self, scopes: ::std::vec::Vec<::std::string::String>) -> Self {
+                self.scopes = ::core::option::Option::Some(scopes);
+                self
             }
         }
     }
@@ -1535,6 +1641,7 @@ fn server_and_settings_types() -> TokenStream {
             instructions: ::core::option::Option<&'server str>,
             name: &'server str,
             named_by_caller: bool,
+            scopes: ::core::option::Option<&'server [::std::string::String]>,
         }
 
         impl<'server> McpServer<'server> {
@@ -1557,7 +1664,7 @@ fn server_and_settings_types() -> TokenStream {
             where
                 'server: 'name,
             {
-                McpServer { endpoint: self.endpoint, instructions: self.instructions, name, named_by_caller: true }
+                McpServer { endpoint: self.endpoint, instructions: self.instructions, name, named_by_caller: true, scopes: self.scopes }
             }
 
             /// Binds a server to its endpoint, instructions and name.
@@ -1566,7 +1673,18 @@ fn server_and_settings_types() -> TokenStream {
                 instructions: ::core::option::Option<&'server str>,
                 name: &'server str,
             ) -> Self {
-                Self { endpoint, instructions, name, named_by_caller: false }
+                Self { endpoint, instructions, name, named_by_caller: false, scopes: ::core::option::Option::None }
+            }
+
+            fn scoped<'held>(&self, scopes: &'held [::std::string::String]) -> McpServer<'held>
+            where
+                'server: 'held,
+            {
+                McpServer { endpoint: self.endpoint, instructions: self.instructions, name: self.name, named_by_caller: self.named_by_caller, scopes: ::core::option::Option::Some(scopes) }
+            }
+
+            fn scopes(&self) -> ::core::option::Option<&'server [::std::string::String]> {
+                self.scopes
             }
         }
 
@@ -2034,6 +2152,7 @@ fn http_entry() -> TokenStream {
 fn http_serving(grouped: bool) -> TokenStream {
     let route_type = route_type();
     let bound = grouped_bound(grouped);
+    let held = scopes_argument(grouped, &quote! { server.scopes() });
     let seen = http_seen(grouped, &quote! { &server });
     let started = started_call(
         grouped,
@@ -2101,13 +2220,17 @@ fn http_serving(grouped: bool) -> TokenStream {
                 return ::core::option::Option::Some(refused);
             }
             let call = McpCall::of_body(request);
-            let McpAdmitted { ctx, server_name } = match admit(request, call.clone()).await {
+            let McpAdmitted { ctx, scopes, server_name } = match admit(request, call.clone()).await {
                 ::core::result::Result::Ok(admitted_as) => admitted_as,
                 ::core::result::Result::Err(denied) => return ::core::option::Option::Some(denial_response(&denied, settings, request)),
             };
             let server = match &server_name {
                 ::core::option::Option::Some(name) => server.named_by_caller(name),
                 ::core::option::Option::None => *server,
+            };
+            let server = match &scopes {
+                ::core::option::Option::Some(held) => server.scoped(held),
+                ::core::option::Option::None => server,
             };
             match admitted(request, listens, server.endpoint) {
                 ::core::result::Result::Err(refused) => ::core::option::Option::Some(refused),
@@ -2120,7 +2243,7 @@ fn http_serving(grouped: bool) -> TokenStream {
                                 if asked_request["method"] == "subscriptions/listen" {
                                     listening(&asked_request, &call, server.endpoint(), changes).await
                                 } else {
-                                    put_to_services(&asked_request, server.endpoint(), &ctx, route).await
+                                    put_to_services(&asked_request, server.endpoint(), &ctx #held, route).await
                                 }
                             };
                             http_answer(&asked_request, &call, stream, &server, work).await
