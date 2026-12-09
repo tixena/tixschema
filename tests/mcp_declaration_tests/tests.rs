@@ -522,7 +522,12 @@ fn the_groups_a_service_declares_are_listed() {
     assert_eq!(crate::GroupedDocumentServiceSchema::mcp_tools().len(), 2);
     assert_eq!(
         crate::GroupedDocumentServiceSchema::MCP_NAMES,
-        [("tool", "get-version"), ("tool", "lookup-document")]
+        [
+            ("tool", "get-version"),
+            ("tool", "lookup-document"),
+            ("group", "lookups"),
+            ("group", "exports")
+        ]
     );
 }
 

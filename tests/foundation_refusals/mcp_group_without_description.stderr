@@ -1,0 +1,29 @@
+error[E0080]: evaluation panicked: lookups
+  --> tests/foundation_refusals/mcp_group_without_description.rs:32:46
+   |
+21 |   #[service_schema(transports = ["mcp"], mcp(groups(lookups)))]
+...
+32 |   const WORKSPACE: document_mcp::McpEndpoint = document_mcp::McpEndpoint::new(
+   |  ______________________________________________^
+33 | |     &[DocumentServiceSchema::MCP_NAMES],
+34 | |     &[document_mcp::catalog],
+35 | |     &[DocumentServiceSchema::MCP_GROUPS],
+36 | | );
+   | |_^ evaluation of `WORKSPACE` failed inside this call
+   |
+note: inside `McpEndpoint::new`
+  --> tests/foundation_refusals/mcp_group_without_description.rs:21:1
+   |
+21 | #[service_schema(transports = ["mcp"], mcp(groups(lookups)))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+29 |     document_service_mcp_dispatcher!();
+   |     ---------------------------------- in this macro invocation
+note: inside `group_without_description`
+  --> tests/foundation_refusals/mcp_group_without_description.rs:21:1
+   |
+21 | #[service_schema(transports = ["mcp"], mcp(groups(lookups)))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+...
+29 |     document_service_mcp_dispatcher!();
+   |     ---------------------------------- in this macro invocation

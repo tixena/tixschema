@@ -1,0 +1,29 @@
+error[E0080]: evaluation panicked: lookups
+  --> tests/foundation_refusals/mcp_group_with_two_descriptions.rs:62:46
+   |
+21 |   #[service_schema(transports = ["mcp"], mcp(groups(lookups = "Finds a document by its identifier.")))]
+...
+62 |   const TWO_TEXTS: document_mcp::McpEndpoint = document_mcp::McpEndpoint::new(
+   |  ______________________________________________^
+63 | |     &[DocumentServiceSchema::MCP_NAMES, BillingServiceSchema::MCP_NAMES],
+64 | |     &[document_mcp::catalog, billing_mcp::catalog],
+65 | |     &[DocumentServiceSchema::MCP_GROUPS, BillingServiceSchema::MCP_GROUPS],
+66 | | );
+   | |_^ evaluation of `TWO_TEXTS` failed inside this call
+   |
+note: inside `document_mcp::McpEndpoint::new`
+  --> tests/foundation_refusals/mcp_group_with_two_descriptions.rs:21:1
+   |
+21 | #[service_schema(transports = ["mcp"], mcp(groups(lookups = "Finds a document by its identifier.")))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+45 |     document_service_mcp_dispatcher!();
+   |     ---------------------------------- in this macro invocation
+note: inside `document_mcp::group_with_two_descriptions`
+  --> tests/foundation_refusals/mcp_group_with_two_descriptions.rs:21:1
+   |
+21 | #[service_schema(transports = ["mcp"], mcp(groups(lookups = "Finds a document by its identifier.")))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+...
+45 |     document_service_mcp_dispatcher!();
+   |     ---------------------------------- in this macro invocation

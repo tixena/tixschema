@@ -1,0 +1,31 @@
+error[E0277]: the trait bound `(): McpGrouped` is not satisfied
+  --> tests/foundation_refusals/mcp_grouped_without_a_state_manager.rs:36:13
+   |
+20 |   #[service_schema(transports = ["mcp"], mcp(groups(lookups = "Finds a document by its identifier.")))]
+...
+36 |       let _ = document_mcp::answer(
+   |  _____________^
+37 | |         "",
+38 | |         svc,
+39 | |         |_call| (),
+40 | |         writer,
+41 | |         &document_mcp::McpInFlight::default(),
+42 | |     )
+   | |_____^ the trait `McpGrouped` is not implemented for `()`
+   |
+help: this trait has no implementations, consider adding one
+  --> tests/foundation_refusals/mcp_grouped_without_a_state_manager.rs:20:1
+   |
+20 | #[service_schema(transports = ["mcp"], mcp(groups(lookups = "Finds a document by its identifier.")))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+28 |     document_service_mcp_dispatcher!();
+   |     ---------------------------------- in this macro invocation
+note: required by a bound in `answer`
+  --> tests/foundation_refusals/mcp_grouped_without_a_state_manager.rs:20:1
+   |
+20 | #[service_schema(transports = ["mcp"], mcp(groups(lookups = "Finds a document by its identifier.")))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `answer`
+...
+28 |     document_service_mcp_dispatcher!();
+   |     ---------------------------------- in this macro invocation

@@ -4,7 +4,7 @@
 use super::prompts;
 use super::resources::{self, Resourced};
 use super::{Carried, error_carried, success_carried, writer};
-use super::{content, interview, listen, mismatches, skills, tasks};
+use super::{content, groups, interview, listen, mismatches, skills, tasks};
 use crate::features::service_schema::registry_ident;
 use crate::service_schema::mcp_tools::read_apart;
 use crate::service_schema::parse::{
@@ -41,9 +41,10 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
         transport.name()
     );
     let contract_name = contract.to_string();
-    let constants = constants(&schema, &contract_name);
-    let types = types();
-    let endpoint_fns = endpoint_fns();
+    let grouped = !service.groups.is_empty();
+    let constants = constants(&schema, &contract_name, grouped);
+    let types = types(grouped);
+    let endpoint_fns = endpoint_fns(grouped);
     let held = Resourced::of(service);
     let catalog = catalog(service, &schema, &held, skills::any(service));
     let route = route(service, &module, &schema, contract, &held);
@@ -51,16 +52,18 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
     let protocol = protocol();
     let answers = answers();
     let discovery = discovery();
-    let serving = serving(&module);
-    let routing = routing();
-    let answer = answer(contract);
-    let serve_stream = serve_fns();
-    let answer_http = answer_http_fns(contract);
+    let serving = serving(&module, grouped);
+    let routing = routing(grouped);
+    let answer = answer(contract, grouped);
+    let serve_stream = serve_fns(grouped);
+    let answer_http = answer_http_fns(contract, grouped);
     let http_fns = http_fns();
     let http_rules = http_rules();
     let http_authorization = http_authorization();
     let http_entry = http_entry();
-    let http_serving = http_serving();
+    let http_serving = http_serving(grouped);
+    let grouping_types = grouped.then(groups::types);
+    let grouping_functions = grouped.then(|| groups::functions(&module));
     let refusal_type = if service.operations.is_empty() {
         TokenStream::new()
     } else {
@@ -79,6 +82,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 #constants
                 #types
                 #refusal_type
+                #grouping_types
                 #writer_types
                 #listen_types
                 #catalog
@@ -101,6 +105,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 #writer_functions
                 #listen_functions
                 #listen_streaming
+                #grouping_functions
             };
         }
     }
@@ -122,6 +127,7 @@ fn catalog(
     let prompt_capability = prompts::capability(service);
     let listed_prompts = prompts::catalog_prompts(service);
     let (resources, templates) = (parts.resources, parts.templates);
+    let grouping = groups::catalog_members(service);
     quote! {
         /// Everything the list methods answer for this service, fixed at compile time.
         pub fn catalog() -> ::serde_json::Value {
@@ -130,6 +136,7 @@ fn catalog(
                 "extensions": { #(#extensions),* },
                 "skills": $crate::#schema::mcp_skills(),
                 "tools": $crate::#schema::mcp_tools(),
+                #grouping
                 #listed_prompts
                 "resources": [#(#resources),*],
                 "resourceTemplates": [#(#templates),*],
@@ -167,7 +174,8 @@ fn route(
     let replies = declares_a_reply(service)
         .then(|| replying_helpers(module))
         .into_iter();
-    let tool_results = (!tools.is_empty()).then(|| tool_results(module));
+    let tool_results =
+        (!tools.is_empty() || !service.groups.is_empty()).then(|| tool_results(module));
     let walks = mismatches::helpers(
         module,
         schema,
@@ -532,7 +540,61 @@ fn carried_arm(carried: &Carried, tool: &str, is_error: bool) -> (TokenStream, T
     )
 }
 
-fn endpoint_type() -> TokenStream {
+fn endpoint_type(grouped: bool) -> TokenStream {
+    let (groups_doc, groups_parameter, group_checks) = if grouped {
+        (
+            quote! {
+                /// Panics on a name two services share, on a group no service describes, and on a
+                /// group two services describe with different texts, so a `const` endpoint with one
+                /// fails the build.
+            },
+            quote! {
+                groups: &'static [&'static [(&'static str, ::core::option::Option<&'static str>)]],
+            },
+            quote! {
+                if same_text(kind, "group") {
+                    let mut described = ::core::option::Option::None;
+                    let mut service = 0;
+                    while service < groups.len() {
+                        let mut entry = 0;
+                        while entry < groups[service].len() {
+                            let (group, text) = groups[service][entry];
+                            if same_text(group, name) {
+                                if let ::core::option::Option::Some(text) = text {
+                                    match described {
+                                        ::core::option::Option::None => described = ::core::option::Option::Some(text),
+                                        ::core::option::Option::Some(first) => {
+                                            if !same_text(first, text) {
+                                                group_with_two_descriptions(name);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            entry += 1;
+                        }
+                        service += 1;
+                    }
+                    if described.is_none() {
+                        group_without_description(name);
+                    }
+                }
+            },
+        )
+    } else {
+        (
+            quote! {
+                /// Panics on a name two services share, so a `const` endpoint with one fails the
+                /// build.
+            },
+            TokenStream::new(),
+            quote! {
+                if same_text(kind, "group") {
+                    groups_need_a_grouped_endpoint(name);
+                }
+            },
+        )
+    };
     quote! {
         /// The services of one endpoint, in order.
         pub struct McpEndpoint {
@@ -545,11 +607,22 @@ fn endpoint_type() -> TokenStream {
                 self.catalogs
             }
 
-            /// Panics on a name two services share, so a `const` endpoint with one fails the build.
+            #groups_doc
             pub const fn new(
                 names: &'static [&'static [(&'static str, &'static str)]],
                 catalogs: &'static [fn() -> ::serde_json::Value],
+                #groups_parameter
             ) -> Self {
+                let mut service = 0;
+                while service < names.len() {
+                    let mut position = 0;
+                    while position < names[service].len() {
+                        let (kind, name) = names[service][position];
+                        #group_checks
+                        position += 1;
+                    }
+                    service += 1;
+                }
                 let mut earlier = 0;
                 while earlier < names.len() {
                     let mut later = earlier + 1;
@@ -560,7 +633,7 @@ fn endpoint_type() -> TokenStream {
                             while second < names[later].len() {
                                 let (kind, name) = names[earlier][first];
                                 let (other_kind, other_name) = names[later][second];
-                                if same_text(kind, other_kind) && same_text(name, other_name) {
+                                if same_text(kind, other_kind) && same_text(name, other_name) && !same_text(kind, "group") {
                                     panic!("{}", name);
                                 }
                                 second += 1;
@@ -579,8 +652,27 @@ fn endpoint_type() -> TokenStream {
 }
 
 /// The comparison `McpEndpoint::new` makes of two names.
-fn endpoint_fns() -> TokenStream {
+fn endpoint_fns(grouped: bool) -> TokenStream {
+    let refusals = if grouped {
+        quote! {
+            const fn group_without_description(name: &str) -> ! {
+                panic!("{}", name)
+            }
+
+            const fn group_with_two_descriptions(name: &str) -> ! {
+                panic!("{}", name)
+            }
+        }
+    } else {
+        quote! {
+            const fn groups_need_a_grouped_endpoint(name: &str) -> ! {
+                panic!("{}", name)
+            }
+        }
+    };
     quote! {
+        #refusals
+
         /// This service as the only one of its endpoint.
         const fn alone() -> McpServer<'static> {
             McpServer::new(&ALONE, INSTRUCTIONS, SERVER_NAME)
@@ -818,23 +910,43 @@ fn discovery() -> TokenStream {
 }
 
 /// `serve`, and what it does ahead of asking a service.
-fn serving(module: &Ident) -> TokenStream {
+fn serving(module: &Ident, grouped: bool) -> TokenStream {
+    let (settle, begun_parameters) = if grouped {
+        (quote! { Begun::Routed(request) }, quote! { text: &str })
+    } else {
+        (
+            quote! { settled(request, server, listens) },
+            quote! { text: &str, server: &McpServer<'_>, listens: bool },
+        )
+    };
+    let tools_list = if grouped {
+        quote! { "tools/list" => return Begun::Routed(request), }
+    } else {
+        quote! { "tools/list" => ::core::result::Result::Ok(listed(server.endpoint(), "tools")), }
+    };
     quote! {
         /// Everything `serve` does ahead of asking a service.
-        fn begun(text: &str, server: &McpServer<'_>, listens: bool) -> Begun {
+        fn begun(#begun_parameters) -> Begun {
             let request = match read_request(text) {
                 ::core::result::Result::Ok(request) => request,
                 ::core::result::Result::Err(refused) => return Begun::Answered(::core::option::Option::Some(canonical(&refused))),
             };
-            let ::core::option::Option::Some(id) = request.get("id") else {
+            if request.get("id").is_none() {
                 return Begun::Notified(request);
-            };
+            }
             if let ::core::result::Result::Err(refused) = checked(&request) {
                 return Begun::Answered(::core::option::Option::Some(canonical(&refused)));
             }
+            #settle
+        }
+
+        /// What a request that carries an id and passed `checked` is answered with before a
+        /// service is asked.
+        fn settled(request: ::serde_json::Value, server: &McpServer<'_>, listens: bool) -> Begun {
+            let id = request["id"].clone();
             let answered = match request["method"].as_str().unwrap_or_default() {
                 "server/discover" => ::core::result::Result::Ok(discovered(server.instructions(), server.endpoint(), listens)),
-                "tools/list" => ::core::result::Result::Ok(listed(server.endpoint(), "tools")),
+                #tools_list
                 "resources/templates/list" => {
                     ::core::result::Result::Ok(listed(server.endpoint(), "resourceTemplates"))
                 }
@@ -869,7 +981,7 @@ fn serving(module: &Ident) -> TokenStream {
                     ::core::option::Option::None,
                 )),
             };
-            Begun::Answered(::core::option::Option::Some(response_text(id, answered, server)))
+            Begun::Answered(::core::option::Option::Some(response_text(&id, answered, server)))
         }
 
         /// What a routed request answers once its services have been asked.
@@ -903,6 +1015,39 @@ fn serving(module: &Ident) -> TokenStream {
     }
 }
 
+/// What a grouped entry point adds to the bound of its `Ctx`.
+fn grouped_bound(grouped: bool) -> TokenStream {
+    if grouped {
+        quote! { + McpGrouped }
+    } else {
+        TokenStream::new()
+    }
+}
+
+/// The call of `started`: the grouped form leaves a request's answer to `settled_after_seen`, so
+/// it takes neither the server nor `listens`.
+fn started_call(grouped: bool, server: &TokenStream, in_flight: &TokenStream) -> TokenStream {
+    if grouped {
+        quote! { started(text, #in_flight) }
+    } else {
+        quote! { started(text, #server, #in_flight, listens) }
+    }
+}
+
+/// What a grouped HTTP core does once a request has passed the rules, before it is answered.
+fn http_seen(grouped: bool, server: &TokenStream) -> Option<TokenStream> {
+    grouped.then(|| {
+        quote! {
+            let asked_request = match settled_after_seen(asked_request, #server, &ctx, listens).await {
+                ::core::result::Result::Ok(asked_request) => asked_request,
+                ::core::result::Result::Err(answered) => {
+                    return ::core::option::Option::Some(http_response(answered));
+                }
+            };
+        }
+    })
+}
+
 /// The type of the `route` that `serve` and `serve_http` take.
 fn route_type() -> TokenStream {
     quote! {
@@ -915,18 +1060,39 @@ fn route_type() -> TokenStream {
 }
 
 /// `serve`, and what it does around the services it asks.
-fn routing() -> TokenStream {
+fn routing(grouped: bool) -> TokenStream {
+    let bound = grouped_bound(grouped);
+    let (started_parameters, begun_call) = if grouped {
+        (
+            quote! { text: &str, in_flight: ::core::option::Option<&McpInFlight> },
+            quote! { begun(text) },
+        )
+    } else {
+        (
+            quote! {
+                text: &str,
+                server: &McpServer<'_>,
+                in_flight: ::core::option::Option<&McpInFlight>,
+                listens: bool,
+            },
+            quote! { begun(text, server, listens) },
+        )
+    };
+    let by_groups = grouped.then(|| {
+        quote! {
+            if let ::core::option::Option::Some(answered) = put_to_groups(request, endpoint, ctx).await {
+                return ::core::option::Option::Some(answered);
+            }
+        }
+    });
     quote! {
         /// What a message needs before a service is asked: `Ok` with the request that `route`
         /// is to answer, or `Err` with the answer it has already. A `notifications/cancelled`
         /// marks the request it names in `in_flight`.
         fn started(
-            text: &str,
-            server: &McpServer<'_>,
-            in_flight: ::core::option::Option<&McpInFlight>,
-            listens: bool,
+            #started_parameters
         ) -> ::core::result::Result<::serde_json::Value, ::core::option::Option<::std::string::String>> {
-            match begun(text, server, listens) {
+            match #begun_call {
                 Begun::Answered(answered) => ::core::result::Result::Err(answered),
                 Begun::Notified(notice) => {
                     if let ::core::option::Option::Some(table) = in_flight {
@@ -953,8 +1119,9 @@ fn routing() -> TokenStream {
             > + ::core::marker::Sync),
         ) -> ::core::option::Option<::core::result::Result<::serde_json::Value, ::serde_json::Value>>
         where
-            Ctx: ::core::marker::Sync,
+            Ctx: ::core::marker::Sync #bound,
         {
+            #by_groups
             let method = request["method"].as_str().unwrap_or_default();
             if method == "resources/list" {
                 let (start, own, first) = match listing_start(request, endpoint.catalogs().len()) {
@@ -998,8 +1165,22 @@ fn routing() -> TokenStream {
 }
 
 /// `serve` over a stream of lines.
-fn serve_fns() -> TokenStream {
+fn serve_fns(grouped: bool) -> TokenStream {
     let route_type = route_type();
+    let bound = grouped_bound(grouped);
+    let started = started_call(
+        grouped,
+        &quote! { server },
+        &quote! { ::core::option::Option::Some(host.in_flight()) },
+    );
+    let seen = grouped.then(|| {
+        quote! {
+            let request = match settled_after_seen(request, server, &ctx, listens).await {
+                ::core::result::Result::Ok(request) => request,
+                ::core::result::Result::Err(answered) => return answered,
+            };
+        }
+    });
     quote! {
         /// One JSON-RPC message in, one out, for the services of the endpoint handed in. `route`
         /// answers for the service at that place in the endpoint, and receives the `Ctx` that
@@ -1017,7 +1198,7 @@ fn serve_fns() -> TokenStream {
         ) -> ::core::option::Option<::std::string::String>
         where
             MakeCtx: ::core::ops::FnOnce(McpCall) -> Ctx + ::core::marker::Send,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
         {
             let server = McpServer::new(endpoint, instructions, server_name);
@@ -1036,7 +1217,7 @@ fn serve_fns() -> TokenStream {
         ) -> ::core::option::Option<::std::string::String>
         where
             MakeCtx: ::core::ops::FnOnce(McpCall) -> Ctx + ::core::marker::Send,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
             Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
         {
@@ -1054,16 +1235,17 @@ fn serve_fns() -> TokenStream {
         ) -> ::core::option::Option<::std::string::String>
         where
             MakeCtx: ::core::ops::FnOnce(McpCall) -> Ctx + ::core::marker::Send,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
             Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
         {
-            let request = match started(text, server, ::core::option::Option::Some(host.in_flight()), listens) {
+            let request = match #started {
                 ::core::result::Result::Ok(request) => request,
                 ::core::result::Result::Err(answered) => return answered,
             };
             let call = McpCall::of(&request);
             let ctx = ctx(call.clone());
+            #seen
             let _entered = host.in_flight().enter(&request["id"], &call);
             let answered = if request["method"] == "subscriptions/listen" {
                 Driven::new(&call, host.writer(), listening(&request, &call, server.endpoint(), changes)).await
@@ -1075,7 +1257,22 @@ fn serve_fns() -> TokenStream {
     }
 }
 
-fn answer(contract: &Ident) -> TokenStream {
+fn answer(contract: &Ident, grouped: bool) -> TokenStream {
+    let bound = grouped_bound(grouped);
+    let alone = put_to_alone(contract, grouped);
+    let started = started_call(
+        grouped,
+        &quote! { &alone() },
+        &quote! { ::core::option::Option::Some(in_flight) },
+    );
+    let seen = grouped.then(|| {
+        quote! {
+            let request = match settled_after_seen(request, &alone(), &ctx, listens).await {
+                ::core::result::Result::Ok(request) => request,
+                ::core::result::Result::Err(answered) => return answered,
+            };
+        }
+    });
     quote! {
         /// `serve` for this service alone, with `SERVER_NAME`, `INSTRUCTIONS`, `catalog()` and
         /// `route`. Usable as is for stdio, and its future is `Send` wherever `Svc`, `Ctx` and
@@ -1090,7 +1287,7 @@ fn answer(contract: &Ident) -> TokenStream {
         where
             MakeCtx: ::core::ops::FnOnce(McpCall) -> Ctx + ::core::marker::Send,
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
         {
             answer_core(text, svc, ctx, writer, in_flight, &mut idle, false).await
@@ -1109,7 +1306,7 @@ fn answer(contract: &Ident) -> TokenStream {
         where
             MakeCtx: ::core::ops::FnOnce(McpCall) -> Ctx + ::core::marker::Send,
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
             Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
         {
@@ -1128,16 +1325,17 @@ fn answer(contract: &Ident) -> TokenStream {
         where
             MakeCtx: ::core::ops::FnOnce(McpCall) -> Ctx + ::core::marker::Send,
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
             Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
         {
-            let request = match started(text, &alone(), ::core::option::Option::Some(in_flight), listens) {
+            let request = match #started {
                 ::core::result::Result::Ok(request) => request,
                 ::core::result::Result::Err(answered) => return answered,
             };
             let call = McpCall::of(&request);
             let ctx = ctx(call.clone());
+            #seen
             let _entered = in_flight.enter(&request["id"], &call);
             let answered = if request["method"] == "subscriptions/listen" {
                 Driven::new(&call, writer, listening(&request, &call, &ALONE, changes)).await
@@ -1146,7 +1344,21 @@ fn answer(contract: &Ident) -> TokenStream {
             };
             finished(&request, &call, answered, &alone())
         }
+        #alone
+    }
+}
 
+/// `put_to_services` for this service alone.
+fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
+    let bound = grouped_bound(grouped);
+    let by_groups = grouped.then(|| {
+        quote! {
+            if let ::core::option::Option::Some(answered) = put_to_groups(request, &ALONE, ctx).await {
+                return ::core::option::Option::Some(answered);
+            }
+        }
+    });
+    quote! {
         /// `put_to_services` for this service alone.
         async fn put_to_service<Svc, Ctx>(
             request: &::serde_json::Value,
@@ -1155,8 +1367,9 @@ fn answer(contract: &Ident) -> TokenStream {
         ) -> ::core::option::Option<::core::result::Result<::serde_json::Value, ::serde_json::Value>>
         where
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
         {
+            #by_groups
             let method = request["method"].as_str().unwrap_or_default();
             if method == "resources/list" {
                 let (_start, own, first) = match listing_start(request, ALONE.catalogs().len()) {
@@ -1175,7 +1388,14 @@ fn answer(contract: &Ident) -> TokenStream {
 }
 
 /// `answer_http` and its core.
-fn answer_http_fns(contract: &Ident) -> TokenStream {
+fn answer_http_fns(contract: &Ident, grouped: bool) -> TokenStream {
+    let bound = grouped_bound(grouped);
+    let seen = http_seen(grouped, &quote! { &server });
+    let started = started_call(
+        grouped,
+        &quote! { &server },
+        &quote! { ::core::option::Option::None },
+    );
     quote! {
         /// `serve_http` for this service alone.
         pub async fn answer_http<Svc, Ctx, Admit, Stream>(
@@ -1187,7 +1407,7 @@ fn answer_http_fns(contract: &Ident) -> TokenStream {
         ) -> ::core::option::Option<McpHttpResponse>
         where
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Stream: McpHttpStream + ::core::marker::Sync,
         {
@@ -1206,7 +1426,7 @@ fn answer_http_fns(contract: &Ident) -> TokenStream {
         ) -> ::core::option::Option<McpHttpResponse>
         where
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Stream: McpHttpStream + ::core::marker::Sync,
             Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
@@ -1223,7 +1443,7 @@ fn answer_http_fns(contract: &Ident) -> TokenStream {
         ) -> ::core::option::Option<McpHttpResponse>
         where
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Stream: McpHttpStream + ::core::marker::Sync,
             Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
@@ -1244,9 +1464,10 @@ fn answer_http_fns(contract: &Ident) -> TokenStream {
             match admitted(request, listens, &ALONE) {
                 ::core::result::Result::Err(refused) => ::core::option::Option::Some(refused),
                 ::core::result::Result::Ok(text) => {
-                    match started(text, &server, ::core::option::Option::None, listens) {
+                    match #started {
                         ::core::result::Result::Err(answered) => ::core::option::Option::Some(http_response(answered)),
                         ::core::result::Result::Ok(asked_request) => {
+                            #seen
                             let work = async {
                                 if asked_request["method"] == "subscriptions/listen" {
                                     listening(&asked_request, &call, &ALONE, changes).await
@@ -1430,8 +1651,8 @@ fn server_and_settings_types() -> TokenStream {
 }
 
 /// The enum and structs the dispatcher publishes or reads, with their impls.
-fn types() -> TokenStream {
-    let endpoint = endpoint_type();
+fn types(grouped: bool) -> TokenStream {
+    let endpoint = endpoint_type(grouped);
     let settings = server_and_settings_types();
     let admitted = admitted_type();
     quote! {
@@ -1553,7 +1774,16 @@ fn types() -> TokenStream {
 }
 
 /// The names the dispatcher reads.
-fn constants(schema: &Ident, contract_name: &str) -> TokenStream {
+fn constants(schema: &Ident, contract_name: &str, grouped: bool) -> TokenStream {
+    let alone = if grouped {
+        quote! {
+            const ALONE: McpEndpoint = McpEndpoint { catalogs: &[catalog] };
+        }
+    } else {
+        quote! {
+            const ALONE: McpEndpoint = McpEndpoint::new(&[$crate::#schema::MCP_NAMES], &[catalog]);
+        }
+    };
     quote! {
         /// The trait's rustdoc, answered as `instructions` by `server/discover`.
         pub const INSTRUCTIONS: ::core::option::Option<&str> = $crate::#schema::MCP_INSTRUCTIONS;
@@ -1561,7 +1791,7 @@ fn constants(schema: &Ident, contract_name: &str) -> TokenStream {
         /// The trait's own name, reported as `serverInfo.name`.
         pub const SERVER_NAME: &str = #contract_name;
 
-        const ALONE: McpEndpoint = McpEndpoint::new(&[$crate::#schema::MCP_NAMES], &[catalog]);
+        #alone
         const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
         const LISTED_FOR_MS: u64 = 300_000;
         /// The methods `serve` answers itself or asks `route` for.
@@ -1801,8 +2031,15 @@ fn http_entry() -> TokenStream {
 }
 
 /// `serve_http`, and the answer it writes around the services it asks.
-fn http_serving() -> TokenStream {
+fn http_serving(grouped: bool) -> TokenStream {
     let route_type = route_type();
+    let bound = grouped_bound(grouped);
+    let seen = http_seen(grouped, &quote! { &server });
+    let started = started_call(
+        grouped,
+        &quote! { &server },
+        &quote! { ::core::option::Option::None },
+    );
     quote! {
         /// The Streamable HTTP rules around `serve`. `route` also receives the `Ctx` that
         /// `admit` answered. An event-stream answer is written to `stream` and answers `None`.
@@ -1815,7 +2052,7 @@ fn http_serving() -> TokenStream {
             route: #route_type,
         ) -> ::core::option::Option<McpHttpResponse>
         where
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Admit: ::core::marker::Send + ::core::marker::Sync,
             Stream: McpHttpStream + ::core::marker::Sync,
@@ -1835,7 +2072,7 @@ fn http_serving() -> TokenStream {
             changes: &mut Changes,
         ) -> ::core::option::Option<McpHttpResponse>
         where
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Admit: ::core::marker::Send + ::core::marker::Sync,
             Stream: McpHttpStream + ::core::marker::Sync,
@@ -1853,7 +2090,7 @@ fn http_serving() -> TokenStream {
             listens: bool,
         ) -> ::core::option::Option<McpHttpResponse>
         where
-            Ctx: ::core::marker::Send + ::core::marker::Sync,
+            Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Admit: ::core::marker::Send + ::core::marker::Sync,
             Stream: McpHttpStream + ::core::marker::Sync,
@@ -1875,9 +2112,10 @@ fn http_serving() -> TokenStream {
             match admitted(request, listens, server.endpoint) {
                 ::core::result::Result::Err(refused) => ::core::option::Option::Some(refused),
                 ::core::result::Result::Ok(text) => {
-                    match started(text, &server, ::core::option::Option::None, listens) {
+                    match #started {
                         ::core::result::Result::Err(answered) => ::core::option::Option::Some(http_response(answered)),
                         ::core::result::Result::Ok(asked_request) => {
+                            #seen
                             let work = async {
                                 if asked_request["method"] == "subscriptions/listen" {
                                     listening(&asked_request, &call, server.endpoint(), changes).await

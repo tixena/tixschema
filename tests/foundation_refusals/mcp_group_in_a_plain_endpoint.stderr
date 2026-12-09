@@ -1,0 +1,28 @@
+error[E0080]: evaluation panicked: lookups
+  --> tests/foundation_refusals/mcp_group_in_a_plain_endpoint.rs:43:45
+   |
+29 |   #[service_schema(transports = ["mcp"])]
+...
+43 |   const WORKSPACE: billing_mcp::McpEndpoint = billing_mcp::McpEndpoint::new(
+   |  _____________________________________________^
+44 | |     &[BillingServiceSchema::MCP_NAMES, DocumentServiceSchema::MCP_NAMES],
+45 | |     &[billing_mcp::catalog, document_mcp::catalog],
+46 | | );
+   | |_^ evaluation of `WORKSPACE` failed inside this call
+   |
+note: inside `billing_mcp::McpEndpoint::new`
+  --> tests/foundation_refusals/mcp_group_in_a_plain_endpoint.rs:29:1
+   |
+29 | #[service_schema(transports = ["mcp"])]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+36 |     billing_service_mcp_dispatcher!();
+   |     --------------------------------- in this macro invocation
+note: inside `groups_need_a_grouped_endpoint`
+  --> tests/foundation_refusals/mcp_group_in_a_plain_endpoint.rs:29:1
+   |
+29 | #[service_schema(transports = ["mcp"])]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+...
+36 |     billing_service_mcp_dispatcher!();
+   |     --------------------------------- in this macro invocation

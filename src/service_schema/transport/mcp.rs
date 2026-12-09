@@ -4,6 +4,7 @@
 mod client;
 mod content;
 mod dispatcher;
+mod groups;
 mod interview;
 mod listen;
 mod mismatches;

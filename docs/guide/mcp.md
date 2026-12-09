@@ -173,6 +173,29 @@ let reply = document_mcp::serve(&text, "Workspace", None, &WORKSPACE, |call| Req
 
 `tools/list` concatenates the catalogs in the endpoint's order, `server/discover` answers the union of their capabilities with the extensions under `capabilities.extensions`, and a `tools/call` asks each service's `route` in turn. A tool name two services share fails the build when the endpoint is a `const`: `McpEndpoint::new` panics on a name of one kind two services share (a tool and a prompt of one name do not collide), and rustc prints `error[E0080]: evaluation panicked: get-version`. Resolve it with `mcp(name = "...")` on one of the operations.
 
+**Groups of tools.** A service that declares groups with `mcp(groups(lookups = "Finds a document by its identifier."))` and puts a tool in one with `mcp(group = "lookups")` answers a `tools/list` for each caller: a tool of a group that is off for the caller is left out, and everything else keeps its place. The dispatcher module of such a service is the grouped form. It writes `McpGroupState<Ctx>`, `McpGroupStateFailed` and `McpGrouped` into the module, and every entry point (`answer`, `serve`, `answer_http`, `serve_http` and their `_listening` forms) takes a `Ctx: McpGrouped`, with no argument added. The application keeps the groups that are on, per caller, in a state manager:
+
+```rust,ignore
+impl document_mcp::McpGrouped for RequestContext {
+    type State = GroupStore;
+
+    fn group_state(&self) -> &GroupStore {
+        &self.groups
+    }
+}
+
+impl document_mcp::McpGroupState<RequestContext> for GroupStore {
+    async fn enabled(&self, ctx: &RequestContext) -> Result<Vec<String>, document_mcp::McpGroupStateFailed> { /* the groups on for ctx.user_id */ }
+    async fn set(&self, ctx: &RequestContext, group: &str, on: bool) -> Result<(), document_mcp::McpGroupStateFailed> { /* adds or removes `group` */ }
+}
+```
+
+`seen(&self, ctx)` has a default that does nothing; the dispatcher calls it once for each request that carries an `id` and passes the checks of the protocol, whatever its method, before the request is answered (a notification, and a message the protocol checks refuse, do not call it). The dispatcher also answers three tools, listed ahead of the others whenever at least one group of the endpoint holds a tool: `mcp_list_groups` answers each group with its description, its tools and whether it is on for the caller, and `mcp_enable_group` and `mcp_disable_group` take `{"group": "lookups"}`, call `set`, and answer `{"on": [...]}`, the groups that are on after the call, in name order. A group name the endpoint does not hold answers `isError: true` with the `failed-validation` fault naming `group`, and calls no `set`; a `set` that fails answers `isError: true` with the text `The group could not be turned on.` or `The group could not be turned off.`, and an `enabled` that fails answers the JSON-RPC error `-32603` to `tools/list` and to `mcp_list_groups`. A name `enabled` answers that the endpoint does not hold is ignored. The list answers `"ttlMs": 0` and `"cacheScope": "private"`.
+
+A group only decides what `tools/list` offers: a `tools/call` of a tool whose group is off runs the handler and answers what it answers, with no call to `enabled` or `set`, and the Rust client calls it with no `mcp_enable_group`. `server/discover` answers as it does for a service with no group.
+
+In an endpoint of several services a group is the union of the groups of that name: `mcp_list_groups` answers it once, with the tools of every service in the endpoint's order. `McpEndpoint::new` of a grouped module takes the groups of each service as a third argument (`&[DocumentServiceSchema::MCP_GROUPS, BillingServiceSchema::MCP_GROUPS]`) and, in a `const` endpoint, stops the build when no service writes the description of a group (`evaluation panicked: lookups`, inside `group_without_description`), when two services write different descriptions of one group (inside `group_with_two_descriptions`; the same text twice builds), and, in the `McpEndpoint::new` of a module with no group, when handed the names of a service that declares one (inside `groups_need_a_grouped_endpoint`). A service that serves alone needs no description, and its group answers with none.
+
 **Resources, templates and completion.** An operation with no flag in `mcp(...)` is a tool; a flag makes it something else, and it stays an ordinary operation on every other transport. `resource = "<uri>"` makes it one resource when the URI holds no placeholder (listed by `resources/list`) and a template when it holds a `{placeholder}` (listed by `resources/templates/list`, with the name, rustdoc and `mime_type` written). `list_resources` makes it the service's listing of resources that change, `completes(resource = "<operation>", parameter = "<placeholder>")` makes it the suggestions for one placeholder of a template, and none of the three is a tool:
 
 ```rust,ignore

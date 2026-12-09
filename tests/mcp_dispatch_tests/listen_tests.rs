@@ -45,10 +45,19 @@ listens_through_every_entry_point_of!(
     Jobs::default(),
     |_call| ()
 );
+listens_through_every_entry_point_of!(
+    the_lookup_dispatcher_listens_through_every_entry_point,
+    lookup_mcp,
+    LookupServiceSchema,
+    Library::default(),
+    |_call| Caller::default(),
+    MCP_GROUPS
+);
 
 use crate::approval::Approvals;
 use crate::counsel::Counsels;
 use crate::document_mcp::{self, McpChange, McpEndpoint, McpHttpRequest, McpHttpSettings};
+use crate::groups::{Caller, Library};
 use crate::job::Jobs;
 use crate::support::{
     Feed, Lines, Recorded, Seen, Tasks, answer, assert_error, assert_result, assert_task,
@@ -57,8 +66,8 @@ use crate::support::{
 use crate::tests::{Archive, Reporting};
 use crate::{
     ApprovalServiceSchema, BillingServiceSchema, CounselServiceSchema, DocumentServiceSchema,
-    ExportServiceSchema, JobServiceSchema, approval_mcp, billing_mcp, counsel_mcp, export_mcp,
-    job_mcp,
+    ExportServiceSchema, JobServiceSchema, LookupServiceSchema, approval_mcp, billing_mcp,
+    counsel_mcp, export_mcp, job_mcp, lookup_mcp,
 };
 use alloc::collections::VecDeque;
 use core::future::pending;
