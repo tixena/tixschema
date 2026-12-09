@@ -34,7 +34,7 @@ pub(super) fn functions(grouped: bool) -> TokenStream {
         quote! {
             /// Whether the endpoint lists the tools of groups, so that its tool list can change.
             fn tools_listed(endpoint: &McpEndpoint) -> bool {
-                !held_groups(endpoint).is_empty()
+                !held_groups(endpoint, ::core::option::Option::None).is_empty()
             }
         }
     } else {

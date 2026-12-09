@@ -375,8 +375,9 @@ pub(super) fn functions(module: &Ident) -> TokenStream {
 fn held() -> TokenStream {
     quote! {
         /// The groups of the endpoint that hold a tool, in name order: each with the one description
-        /// it is given and the tools of every service, in the endpoint's order.
-        fn held_groups(endpoint: &McpEndpoint) -> ::std::vec::Vec<HeldGroup> {
+        /// it is given and the tools of every service, in the endpoint's order. A tool that needs a
+        /// scope outside `scopes` is left out, and so is a group left with none.
+        fn held_groups(endpoint: &McpEndpoint, scopes: ::core::option::Option<&[::std::string::String]>) -> ::std::vec::Vec<HeldGroup> {
             let mut held = ::std::collections::BTreeMap::<::std::string::String, HeldGroup>::new();
             for catalog in endpoint.catalogs() {
                 let catalog = catalog();
@@ -402,13 +403,16 @@ fn held() -> TokenStream {
                 else {
                     continue;
                 };
-                for tool in tools {
-                    let ::core::option::Option::Some(tool) = tool["name"].as_str() else {
+                for tool_value in tools {
+                    let ::core::option::Option::Some(tool) = tool_value["name"].as_str() else {
                         continue;
                     };
                     let ::core::option::Option::Some(group) = grouped.get(tool).and_then(::serde_json::Value::as_str) else {
                         continue;
                     };
+                    if !tool_held(&catalog, tool_value, scopes) {
+                        continue;
+                    }
                     if let ::core::option::Option::Some(entry) = held.get_mut(group) {
                         entry.tools.push(tool.to_owned());
                     }
@@ -470,12 +474,12 @@ fn tool_list() -> TokenStream {
 
         /// The `tools/list` of the caller of `ctx`: the three tools, then each tool whose group is
         /// not off for the caller, in the endpoint's order.
-        async fn listed_for<Ctx>(endpoint: &McpEndpoint, ctx: &Ctx) -> ::core::result::Result<::serde_json::Value, ::serde_json::Value>
+        async fn listed_for<Ctx>(endpoint: &McpEndpoint, ctx: &Ctx, scopes: ::core::option::Option<&[::std::string::String]>) -> ::core::result::Result<::serde_json::Value, ::serde_json::Value>
         where
             Ctx: McpGrouped + ::core::marker::Sync,
         {
             let on = enabled_groups(ctx).await?;
-            let held = held_groups(endpoint);
+            let held = held_groups(endpoint, scopes);
             let mut items: ::std::vec::Vec<::serde_json::Value> = ::std::vec::Vec::new();
             if !held.is_empty() {
                 items.extend(group_tools(&held));
@@ -490,7 +494,7 @@ fn tool_list() -> TokenStream {
                         .as_str()
                         .and_then(|name| catalog["toolGroups"].get(name))
                         .and_then(::serde_json::Value::as_str);
-                    if group.is_none_or(|group| on.iter().any(|held_on| held_on == group)) {
+                    if tool_held(&catalog, tool, scopes) && group.is_none_or(|group| on.iter().any(|held_on| held_on == group)) {
                         items.push(tool.clone());
                     }
                 }
@@ -516,12 +520,12 @@ fn listing() -> TokenStream {
         }
 
         /// `mcp_list_groups`: each group, what it holds, its tools and whether it is on.
-        async fn listed_groups<Ctx>(endpoint: &McpEndpoint, ctx: &Ctx) -> ::core::result::Result<::serde_json::Value, ::serde_json::Value>
+        async fn listed_groups<Ctx>(endpoint: &McpEndpoint, ctx: &Ctx, scopes: ::core::option::Option<&[::std::string::String]>) -> ::core::result::Result<::serde_json::Value, ::serde_json::Value>
         where
             Ctx: McpGrouped + ::core::marker::Sync,
         {
             let on = enabled_groups(ctx).await?;
-            let groups: ::std::vec::Vec<::serde_json::Value> = held_groups(endpoint)
+            let groups: ::std::vec::Vec<::serde_json::Value> = held_groups(endpoint, scopes)
                 .into_iter()
                 .map(|group| {
                     let mut listed = ::serde_json::json!({
@@ -552,11 +556,12 @@ fn calling(module: &Ident) -> TokenStream {
             on: bool,
             endpoint: &McpEndpoint,
             ctx: &Ctx,
+            scopes: ::core::option::Option<&[::std::string::String]>,
         ) -> ::core::result::Result<::serde_json::Value, ::serde_json::Value>
         where
             Ctx: McpGrouped + ::core::marker::Sync,
         {
-            let held = held_groups(endpoint);
+            let held = held_groups(endpoint, scopes);
             let ::core::option::Option::Some(group) = arguments["group"]
                 .as_str()
                 .filter(|group| held.iter().any(|held_group| held_group.name == *group))
@@ -595,18 +600,19 @@ fn calling(module: &Ident) -> TokenStream {
             request: &::serde_json::Value,
             endpoint: &McpEndpoint,
             ctx: &Ctx,
+            scopes: ::core::option::Option<&[::std::string::String]>,
         ) -> ::core::option::Option<::core::result::Result<::serde_json::Value, ::serde_json::Value>>
         where
             Ctx: McpGrouped + ::core::marker::Sync,
         {
             let params = &request["params"];
             match request["method"].as_str().unwrap_or_default() {
-                "tools/list" => ::core::option::Option::Some(listed_for(endpoint, ctx).await),
+                "tools/list" => ::core::option::Option::Some(listed_for(endpoint, ctx, scopes).await),
                 "tools/call" => match params["name"].as_str().unwrap_or_default() {
-                    "mcp_list_groups" => ::core::option::Option::Some(listed_groups(endpoint, ctx).await),
+                    "mcp_list_groups" => ::core::option::Option::Some(listed_groups(endpoint, ctx, scopes).await),
                     tool @ ("mcp_enable_group" | "mcp_disable_group") => {
                         ::core::option::Option::Some(
-                            switched_group(tool, &params["arguments"], tool == "mcp_enable_group", endpoint, ctx).await,
+                            switched_group(tool, &params["arguments"], tool == "mcp_enable_group", endpoint, ctx, scopes).await,
                         )
                     }
                     _ => ::core::option::Option::None,

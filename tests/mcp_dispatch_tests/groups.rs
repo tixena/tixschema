@@ -35,7 +35,7 @@ pub trait LookupService<Ctx> {
     async fn get_version(&self, ctx: &Ctx, req: LookupRequest) -> Result<LookupReply, LookupError>;
 
     /// Answers the current version of the document the identifier names.
-    #[service_schema_op(mcp(name = "lookup-document", group = "lookups"))]
+    #[service_schema_op(mcp(name = "lookup-document", group = "lookups", scopes = ["documents:read"]))]
     async fn lookup(&self, ctx: &Ctx, req: LookupRequest) -> Result<LookupReply, LookupError>;
 }
 
