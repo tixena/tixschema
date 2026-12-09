@@ -18,7 +18,8 @@ mod mcp_form;
 // What a service generates reaches the trait and its module through `$crate`, this binary's root.
 #[cfg(test)]
 use tests::{
-    AnnotatedService, AnnotatedServiceSchema, DocumentService, DocumentServiceSchema, RouteService,
-    TwoTransportService, TwoTransportServiceSchema, annotated_service_schema,
-    document_service_schema, route_service_schema, two_transport_service_schema,
+    AnnotatedService, AnnotatedServiceSchema, DocumentService, DocumentServiceSchema,
+    GroupedDocumentService, GroupedDocumentServiceSchema, RouteService, TwoTransportService,
+    TwoTransportServiceSchema, annotated_service_schema, document_service_schema,
+    grouped_document_service_schema, route_service_schema, two_transport_service_schema,
 };

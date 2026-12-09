@@ -5,7 +5,7 @@ use super::parse::{
     McpCompletesKind, OperationDef, OperationInputs, OperationOutcome, ServiceDef, option_inner,
     wire_key, written,
 };
-use super::skills::name_problem;
+use super::skills::{RESERVED_SKILL_NAME, name_problem, reserved_skill_message};
 use quote::ToTokens as _;
 use syn::{Ident, Type};
 
@@ -13,11 +13,15 @@ const SKILL_DESCRIPTION_LIMIT: usize = 1024;
 const TOOL_NAME_LIMIT: usize = 128;
 const WRAPPED_KEY: &str = "value";
 
+/// The tools of the groups every server lists, which no service may name a tool of its own.
+const GROUP_TOOLS: [&str; 3] = ["mcp_list_groups", "mcp_enable_group", "mcp_disable_group"];
+
 /// Every refusal of `service`, joined, or `None` where it holds none.
 pub fn refusals(service: &ServiceDef) -> Option<syn::Error> {
     let mut refused: Vec<syn::Error> = Vec::new();
     for (position, operation) in service.operations.iter().enumerate() {
         refused.extend(operation_refusals(operation));
+        refused.extend(group_refusals(service, operation));
         refused.extend(resource_refusals(service, position, operation));
         refused.extend(prompt_refusals(operation));
         refused.extend(task_refusals(service, operation));
@@ -84,6 +88,14 @@ fn operation_refusals(operation: &OperationDef) -> Vec<syn::Error> {
             ),
         ));
     }
+    if operation.is_mcp_tool() && GROUP_TOOLS.contains(&name) {
+        refused.push(refusal(
+            ident,
+            &format!("is the tool `{name}`"),
+            "`mcp_list_groups`, `mcp_enable_group` and `mcp_disable_group` are the tools of the \
+             groups on every server; write `mcp(name = \"...\")` with another name",
+        ));
+    }
     if operation.is_mcp_prompt() {
         refused.extend(scope_refusals(operation));
         return refused;
@@ -93,6 +105,76 @@ fn operation_refusals(operation: &OperationDef) -> Vec<syn::Error> {
     refused.extend(interview_refusals(operation));
     refused.extend(content_refusals(operation));
     refused
+}
+
+/// What an operation's `group = "..."` is refused for: written on an operation that is not a tool,
+/// or naming a group the service does not declare. A group no tool of the service names is accepted,
+/// since another service of the endpoint may hold its tools.
+fn group_refusals(service: &ServiceDef, operation: &OperationDef) -> Vec<syn::Error> {
+    let Some((group, span)) = &operation.mcp.group else {
+        return Vec::new();
+    };
+    let ident = &operation.ident;
+    if !operation.is_mcp_tool() {
+        return vec![syn::Error::new(
+            *span,
+            format!(
+                "service_schema: operation `{ident}` names the group `{group}` and is {}, and this \
+                 service asks for `mcp`\n       only a tool is in a group; remove `group`",
+                not_a_tool_kind(operation)
+            ),
+        )];
+    }
+    if service.groups.iter().any(|held| held.name == *group) {
+        return Vec::new();
+    }
+    let declared = if service.groups.is_empty() {
+        format!(
+            "write `mcp(groups({group} = \"...\"))` on the service; this service declares no group"
+        )
+    } else {
+        let named = service
+            .groups
+            .iter()
+            .map(|held| format!("`{}`", held.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "write `mcp(groups({group} = \"...\"))` on the service, or name a declared group: \
+             {named}"
+        )
+    };
+    vec![syn::Error::new(
+        *span,
+        format!(
+            "service_schema: operation `{ident}` names the group `{group}`, which this service \
+             does not declare, and this service asks for `mcp`\n       {declared}"
+        ),
+    )]
+}
+
+/// What kind of `mcp` item an operation that is no tool is.
+fn not_a_tool_kind(operation: &OperationDef) -> &'static str {
+    if operation.is_mcp_prompt() {
+        return "a prompt";
+    }
+    if let Some(resource) = &operation.mcp.resource {
+        return if resource.is_template() {
+            "a resource template"
+        } else {
+            "a resource"
+        };
+    }
+    if operation.mcp.list_resources {
+        return "the listing of resources";
+    }
+    if operation.mcp.completes.is_some() {
+        return "a completion";
+    }
+    if operation.mcp.skill.is_some() {
+        return "a skill";
+    }
+    "an operation"
 }
 
 fn interview_refusals(operation: &OperationDef) -> Vec<syn::Error> {
@@ -317,6 +399,9 @@ fn skill_refusals(
         return Vec::new();
     };
     let mut refused = Vec::new();
+    if name == RESERVED_SKILL_NAME {
+        refused.push(syn::Error::new(*span, reserved_skill_message(name)));
+    }
     if let Some(problem) = name_problem(name) {
         refused.push(syn::Error::new(
             *span,

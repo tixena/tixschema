@@ -122,6 +122,25 @@ pub trait AnnotatedService<Ctx> {
     ) -> Result<(), VersionError>;
 }
 
+/// Reads and renames documents in the caller's workspace, in groups.
+#[service_schema(
+    transports = ["mcp"],
+    mcp(groups(lookups = "Finds a document by its identifier.", exports))
+)]
+pub trait GroupedDocumentService<Ctx> {
+    /// Answers the current version of one document.
+    #[service_schema_op(mcp(title = "Current Document Version", read_only))]
+    async fn get_version(
+        &self,
+        ctx: &Ctx,
+        req: GetVersionRequest,
+    ) -> Result<VersionResponse, VersionError>;
+
+    /// Answers the current version of the document the identifier names.
+    #[service_schema_op(mcp(name = "lookup-document", group = "lookups"))]
+    async fn lookup(&self, ctx: &Ctx, id: DocumentId) -> Result<VersionResponse, VersionError>;
+}
+
 /// A point a route passes: held twice by the message of `plan_route`, and once by its answer.
 #[model_schema(enable = ["jsonschema"])]
 #[derive(Debug, Deserialize, Serialize)]
@@ -228,6 +247,22 @@ impl AnnotatedService<()> for Archive {
     ) -> Result<(), VersionError> {
         ready(()).await;
         Ok(())
+    }
+}
+
+impl GroupedDocumentService<()> for Archive {
+    async fn get_version(
+        &self,
+        _ctx: &(),
+        _req: GetVersionRequest,
+    ) -> Result<VersionResponse, VersionError> {
+        ready(()).await;
+        Err(VersionError::NotFound)
+    }
+
+    async fn lookup(&self, _ctx: &(), _id: DocumentId) -> Result<VersionResponse, VersionError> {
+        ready(()).await;
+        Err(VersionError::NotFound)
     }
 }
 
@@ -472,6 +507,42 @@ fn the_names_list_holds_every_tool() {
 }
 
 #[test]
+fn the_groups_a_service_declares_are_listed() {
+    assert_eq!(
+        crate::GroupedDocumentServiceSchema::MCP_GROUPS,
+        [
+            ("lookups", Some("Finds a document by its identifier.")),
+            ("exports", None)
+        ]
+    );
+    assert_eq!(
+        crate::GroupedDocumentServiceSchema::MCP_TOOL_GROUPS,
+        [("lookup-document", "lookups")]
+    );
+    assert_eq!(crate::GroupedDocumentServiceSchema::mcp_tools().len(), 2);
+    assert_eq!(
+        crate::GroupedDocumentServiceSchema::MCP_NAMES,
+        [("tool", "get-version"), ("tool", "lookup-document")]
+    );
+}
+
+#[test]
+fn a_service_that_declares_no_group_lists_no_group() {
+    assert_eq!(crate::DocumentServiceSchema::MCP_GROUPS, []);
+    assert_eq!(crate::DocumentServiceSchema::MCP_TOOL_GROUPS, []);
+    assert_eq!(
+        crate::DocumentServiceSchema::MCP_NAMES,
+        [
+            ("tool", "get-tagged"),
+            ("tool", "get-version"),
+            ("tool", "lookup-document"),
+            ("tool", "rename-document"),
+            ("tool", "touch-document")
+        ]
+    );
+}
+
+#[test]
 fn the_trait_s_rustdoc_is_the_instructions() {
     assert_eq!(
         crate::DocumentServiceSchema::MCP_INSTRUCTIONS,
@@ -686,6 +757,18 @@ fn the_stand_in_serves_every_operation_of_every_service() {
         &Archive,
         &ctx,
         request().validate().unwrap(),
+    ))
+    .unwrap_err();
+    answered(GroupedDocumentService::get_version(
+        &Archive,
+        &ctx,
+        request().validate().unwrap(),
+    ))
+    .unwrap_err();
+    answered(GroupedDocumentService::lookup(
+        &Archive,
+        &ctx,
+        DocumentId::new("doc-1".to_owned()).unwrap(),
     ))
     .unwrap_err();
 }

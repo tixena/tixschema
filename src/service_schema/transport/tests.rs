@@ -118,7 +118,8 @@ fn an_unknown_argument_names_every_argument() {
         "service_schema: unknown `service_schema` argument\n       \
          the arguments are `transports`, written `transports = [\"amqp_rpc\"]`,\n       \
          `non_exhaustive`, written bare, `openapi`, written bare or \
-         `openapi(title = \"...\", path = \"...\")`, and `mcp`, written `mcp(skills = \"skills\")`"
+         `openapi(title = \"...\", path = \"...\")`, and `mcp`, written \
+         `mcp(skills = \"skills\")` or `mcp(groups(lookups = \"...\"))`"
     );
 }
 
@@ -128,6 +129,8 @@ fn the_flag_alone_asks_for_no_transport_and_reads_non_exhaustive() {
     assert_eq!(
         parse_arguments(written("non_exhaustive")).unwrap(),
         ServiceArguments {
+            groups: Vec::new(),
+            groups_key: None,
             non_exhaustive: true,
             openapi: None,
             skills: None,
@@ -141,6 +144,8 @@ fn the_flag_composes_with_a_transport_list() {
     assert_eq!(
         parse_arguments(written(r#"non_exhaustive, transports = ["amqp_rpc"]"#)).unwrap(),
         ServiceArguments {
+            groups: Vec::new(),
+            groups_key: None,
             non_exhaustive: true,
             openapi: None,
             skills: None,
@@ -223,6 +228,8 @@ fn bare_openapi_asks_for_the_document_with_neither_key() {
     assert_eq!(
         parse_arguments(written(r#"transports = ["http_rest"], openapi"#)).unwrap(),
         ServiceArguments {
+            groups: Vec::new(),
+            groups_key: None,
             non_exhaustive: false,
             openapi: Some(openapi_asked(None, None)),
             skills: None,
@@ -320,6 +327,106 @@ fn an_openapi_key_written_twice_is_refused_on_the_second() {
         assert_eq!(
             refused.span().source_text().as_deref(),
             Some(key),
+            "for {args}"
+        );
+    }
+}
+
+/// The groups `mcp(groups(...))` reads into, each as the name written and the text after `=`.
+fn groups_read(args: &str) -> Vec<(String, Option<String>)> {
+    parse_arguments(written(args))
+        .unwrap()
+        .groups
+        .iter()
+        .map(|group| {
+            (
+                group.name.to_string(),
+                group.description.as_ref().map(LitStr::value),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn one_group_with_a_description_is_read() {
+    assert_eq!(
+        groups_read(r#"mcp(groups(lookups = "Finds a document by its identifier."))"#),
+        vec![(
+            "lookups".to_owned(),
+            Some("Finds a document by its identifier.".to_owned())
+        )]
+    );
+}
+
+#[test]
+fn two_groups_are_read_in_the_order_written() {
+    assert_eq!(
+        groups_read(r#"mcp(groups(exports, lookups = "Finds a document."))"#),
+        vec![
+            ("exports".to_owned(), None),
+            ("lookups".to_owned(), Some("Finds a document.".to_owned()))
+        ]
+    );
+}
+
+#[test]
+fn a_group_with_no_description_reads_none() {
+    assert_eq!(
+        groups_read("mcp(groups(lookups))"),
+        vec![("lookups".to_owned(), None)]
+    );
+}
+
+#[test]
+fn skills_and_groups_read_the_same_in_either_order() {
+    let forward = parse_arguments(written(
+        r#"mcp(skills = "skills", groups(lookups = "Finds a document."))"#,
+    ))
+    .unwrap();
+    let reversed = parse_arguments(written(
+        r#"mcp(groups(lookups = "Finds a document."), skills = "skills")"#,
+    ))
+    .unwrap();
+    assert_eq!(forward, reversed);
+    assert_eq!(
+        forward.skills.as_ref().map(LitStr::value),
+        Some("skills".to_owned())
+    );
+}
+
+#[test]
+fn a_group_list_that_breaks_its_own_rules_is_refused_on_the_offending_entry() {
+    for (args, reason, spanned) in [
+        ("mcp(groups)", "it holds no group", "groups"),
+        ("mcp(groups())", "it holds no group", "groups"),
+        (
+            "mcp(groups(lookups, lookups))",
+            "`lookups` is written twice",
+            "lookups",
+        ),
+        (
+            r#"mcp(groups(lookups = ""))"#,
+            "`lookups` has an empty description; write the text, or leave `= \"\"` out",
+            "\"\"",
+        ),
+        (
+            "mcp(groups(lookups), groups(exports))",
+            "`groups` is written twice",
+            "groups",
+        ),
+    ] {
+        let refused = refusal(args);
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "service_schema: `mcp(groups(...))` names each group once, as `lookups` or \
+                 `lookups = \"<what the group holds>\"`\n       {reason}"
+            ),
+            "for {args}"
+        );
+        assert_eq!(
+            refused.span().source_text().as_deref(),
+            Some(spanned),
             "for {args}"
         );
     }

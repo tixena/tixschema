@@ -1,7 +1,7 @@
 //! What the `mcp` transport reads of a trait, and what it refuses at expansion.
 
 use super::mcp_refusals::refusals;
-use super::parse::{OperationDef, ServiceDef, parse_service};
+use super::parse::{McpGroup, OperationDef, ServiceDef, parse_service};
 use super::transport::Transport;
 use super::{exec_service_schema, stream_envelope_refusal};
 use proc_macro2::TokenStream;
@@ -156,6 +156,21 @@ fn mcp_refusals_of(source: &str) -> Vec<String> {
     })
 }
 
+/// The refusals of `source` on a service that declares `declared` as its groups.
+fn refusals_with_groups(source: &str, declared: &[&str]) -> Vec<String> {
+    let mut read = service(source);
+    read.groups = declared
+        .iter()
+        .map(|name| McpGroup {
+            description: None,
+            name: (*name).to_owned(),
+        })
+        .collect();
+    refusals(&read).map_or_else(Vec::new, |refusal| {
+        refusal.into_iter().map(|one| one.to_string()).collect()
+    })
+}
+
 fn expansion(arguments: TokenStream, source: &str) -> String {
     exec_service_schema(arguments, declared(source).to_token_stream()).to_string()
 }
@@ -295,7 +310,7 @@ fn a_key_the_group_does_not_take_is_refused_naming_the_operation() {
              update = \"<operation>\")`, \
              `completes(resource = \"<operation>\", parameter = \"<argument>\")` or \
              `completes(prompt = \"<operation>\", parameter = \"<argument>\")`, `ttl_ms`, \
-             `cache_scope`, `skill`, `content` and `interview(arm = \"<Arm>\", answers = <argument>)` or \
+             `cache_scope`, `skill`, `group = \"...\"`, `content` and `interview(arm = \"<Arm>\", answers = <argument>)` or \
              `interview(arm = \"<Arm>\", url)`"
                 .to_owned()
         ]
@@ -1351,4 +1366,303 @@ fn the_arguments_are_walked_only_once_the_read_has_refused_them() {
     assert_eq!(expanded.matches(read).count(), 2, "{expanded}");
     assert_eq!(expanded.matches(refused).count(), 2, "{expanded}");
     assert_eq!(calls, 3, "{expanded}");
+}
+
+#[test]
+fn a_group_is_read_with_the_name_the_service_wrote_for_it() {
+    let read = service(
+        r#"pub trait DocumentService<Ctx> {
+            /// Answers the current version of the document the identifier names.
+            #[service_schema_op(mcp(name = "lookup-document", group = "lookups"))]
+            async fn lookup(&self, ctx: &Ctx, id: DocumentId)
+                -> Result<VersionResponse, VersionError>;
+        }"#,
+    );
+    assert_eq!(
+        read.operations[0]
+            .mcp
+            .group
+            .as_ref()
+            .map(|held| held.0.as_str()),
+        Some("lookups")
+    );
+    assert!(read.operations[0].is_mcp_tool());
+}
+
+#[test]
+fn the_groups_a_service_declares_are_moved_into_it() {
+    let mut read = service(DOCUMENTED);
+    let wanted = super::transport::parse_arguments(
+        quote! { transports = ["mcp"], mcp(groups(lookups = "Finds a document.", exports)) },
+    )
+    .unwrap();
+    assert!(super::read_groups(&mut read, &wanted).is_none());
+    let declared: Vec<(&str, Option<&str>)> = read
+        .groups
+        .iter()
+        .map(|group| (group.name.as_str(), group.description.as_deref()))
+        .collect();
+    assert_eq!(
+        declared,
+        [("lookups", Some("Finds a document.")), ("exports", None)]
+    );
+}
+
+#[test]
+fn groups_on_a_service_that_does_not_ask_for_mcp_are_refused() {
+    let mut read = service(DOCUMENTED);
+    let wanted = super::transport::parse_arguments(
+        syn::parse_str::<TokenStream>(r#"transports = ["ws_rpc"], mcp(groups(lookups))"#).unwrap(),
+    )
+    .unwrap();
+    let refused = super::read_groups(&mut read, &wanted).unwrap();
+    assert_eq!(
+        refused.to_string(),
+        "service_schema: `mcp(groups(...))` declares groups of tools for the `mcp` transport, \
+         and this service does not ask for it\n       \
+         add \"mcp\" to `transports`, or remove `mcp(groups(...))`"
+    );
+    assert!(
+        !expansion(
+            quote! { transports = ["mcp"], mcp(groups(lookups)) },
+            "pub trait DocumentService<Ctx> {
+                /// Answers the current version.
+                async fn get_version(&self, ctx: &Ctx, req: GetVersionRequest)
+                    -> Result<VersionResponse, VersionError>;
+            }",
+        )
+        .contains("compile_error")
+    );
+}
+
+#[test]
+fn groups_on_a_service_that_does_not_ask_for_mcp_are_refused_on_the_groups_key() {
+    let mut read = service(DOCUMENTED);
+    let wanted = super::transport::parse_arguments(
+        syn::parse_str::<TokenStream>(r#"transports = ["ws_rpc"], mcp(groups(lookups))"#).unwrap(),
+    )
+    .unwrap();
+    let refused = super::read_groups(&mut read, &wanted).unwrap();
+    assert_eq!(refused.span().source_text().as_deref(), Some("groups"));
+}
+
+#[test]
+fn a_group_written_twice_or_with_a_list_is_refused() {
+    for directive in [
+        r#"mcp(group = "lookups", group = "exports")"#,
+        r#"mcp(group = ["lookups", "exports"])"#,
+        "mcp(group)",
+    ] {
+        let reported = parse_refusals(&format!(
+            "pub trait DocumentService<Ctx> {{
+                /// Answers the current version.
+                #[service_schema_op({directive})]
+                async fn lookup(&self, ctx: &Ctx, req: GetVersionRequest)
+                    -> Result<VersionResponse, VersionError>;
+            }}"
+        ));
+        assert_eq!(
+            reported,
+            [
+                "service_schema: operation `lookup` writes `group` in `mcp(...)` twice or with a \
+                 list\n       an operation is in one group or in none; write `group = \"lookups\"`"
+            ],
+            "for {directive}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_group_is_refused_on_the_literal() {
+    assert_eq!(
+        parse_refusals(
+            r#"pub trait DocumentService<Ctx> {
+                /// Answers the current version.
+                #[service_schema_op(mcp(group = ""))]
+                async fn lookup(&self, ctx: &Ctx, req: GetVersionRequest)
+                    -> Result<VersionResponse, VersionError>;
+            }"#
+        ),
+        [
+            "service_schema: operation `lookup` writes an empty `group` in `mcp(...)`\n       \
+             write the text, or leave `group` out"
+        ]
+    );
+}
+
+#[test]
+fn a_group_on_an_operation_that_is_no_tool_is_refused_naming_its_kind() {
+    let cases: [(&str, &str, &str); 6] = [
+        (
+            r#"pub trait DocumentService<Ctx> {
+                /// Reviews one document.
+                #[service_schema_op(mcp(prompt, group = "lookups"))]
+                async fn review(&self, ctx: &Ctx, name: String) -> Result<String, VersionError>;
+            }"#,
+            "review",
+            "a prompt",
+        ),
+        (
+            r#"pub trait DocumentService<Ctx> {
+                /// The guide.
+                #[service_schema_op(mcp(resource = "guide://configure", group = "lookups"))]
+                async fn guide(&self, ctx: &Ctx) -> Result<String, VersionError>;
+            }"#,
+            "guide",
+            "a resource",
+        ),
+        (
+            r#"pub trait DocumentService<Ctx> {
+                /// The file of one document.
+                #[service_schema_op(mcp(resource = "workspace://documents/{document_id}", group = "lookups"))]
+                async fn document_file(&self, ctx: &Ctx, document_id: String)
+                    -> Result<(Vec<u8>, String), VersionError>;
+            }"#,
+            "document_file",
+            "a resource template",
+        ),
+        (
+            r#"pub trait DocumentService<Ctx> {
+                /// Lists the documents.
+                #[service_schema_op(mcp(list_resources, group = "lookups"))]
+                async fn list_documents(&self, ctx: &Ctx, cursor: Option<String>)
+                    -> Result<McpResourcePage, VersionError>;
+            }"#,
+            "list_documents",
+            "the listing of resources",
+        ),
+        (
+            r#"pub trait DocumentService<Ctx> {
+                /// The file of one document.
+                #[service_schema_op(mcp(resource = "workspace://documents/{document_id}"))]
+                async fn document_file(&self, ctx: &Ctx, document_id: String)
+                    -> Result<(Vec<u8>, String), VersionError>;
+
+                /// Suggests documents.
+                #[service_schema_op(mcp(completes(resource = "document_file", parameter = "document_id"), group = "lookups"))]
+                async fn suggest_documents(&self, ctx: &Ctx, typed: String, chosen: HashMap<String, String>)
+                    -> Result<Vec<String>, VersionError>;
+            }"#,
+            "suggest_documents",
+            "a completion",
+        ),
+        (
+            r#"pub trait DocumentService<Ctx> {
+                /// Writes the release notes.
+                #[service_schema_op(mcp(skill = "notes", group = "lookups"))]
+                async fn notes(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;
+            }"#,
+            "notes",
+            "a skill",
+        ),
+    ];
+    for (source, operation, kind) in cases {
+        assert_eq!(
+            mcp_refusals_of(source),
+            [format!(
+                "service_schema: operation `{operation}` names the group `lookups` and is {kind}, \
+                 and this service asks for `mcp`\n       only a tool is in a group; remove `group`"
+            )],
+            "for {operation}"
+        );
+    }
+}
+
+#[test]
+fn a_group_the_service_does_not_declare_is_refused_naming_what_it_declares() {
+    const LOOKUP: &str = r#"pub trait DocumentService<Ctx> {
+        /// Answers the current version of the document the identifier names.
+        #[service_schema_op(mcp(name = "lookup-document", group = "lookup"))]
+        async fn lookup(&self, ctx: &Ctx, id: DocumentId)
+            -> Result<VersionResponse, VersionError>;
+    }"#;
+    assert_eq!(
+        mcp_refusals_of(LOOKUP),
+        [
+            "service_schema: operation `lookup` names the group `lookup`, which this service does \
+             not declare, and this service asks for `mcp`\n       \
+             write `mcp(groups(lookup = \"...\"))` on the service; this service declares no group"
+        ]
+    );
+    assert_eq!(
+        refusals_with_groups(LOOKUP, &["lookups", "exports"]),
+        [
+            "service_schema: operation `lookup` names the group `lookup`, which this service does \
+             not declare, and this service asks for `mcp`\n       \
+             write `mcp(groups(lookup = \"...\"))` on the service, or name a declared group: \
+             `lookups`, `exports`"
+        ]
+    );
+    assert_eq!(
+        refusals_with_groups(LOOKUP, &["lookup"]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_tool_named_after_a_tool_of_the_groups_is_refused() {
+    for name in ["mcp_list_groups", "mcp_enable_group", "mcp_disable_group"] {
+        let reported = mcp_refusals_of(&format!(
+            r#"pub trait DocumentService<Ctx> {{
+                /// Answers the version.
+                #[service_schema_op(mcp(name = "{name}"))]
+                async fn enable(&self, ctx: &Ctx, req: GetVersionRequest)
+                    -> Result<VersionResponse, VersionError>;
+            }}"#
+        ));
+        assert_eq!(
+            reported,
+            [format!(
+                "service_schema: operation `enable` is the tool `{name}`, and this service asks \
+                 for `mcp`\n       \
+                 `mcp_list_groups`, `mcp_enable_group` and `mcp_disable_group` are the tools of \
+                 the groups on every server; write `mcp(name = \"...\")` with another name"
+            )],
+            "for {name}"
+        );
+    }
+    let written = mcp_refusals_of(
+        r#"pub trait DocumentService<Ctx> {
+            /// Lists the groups.
+            #[service_schema_op(message = "mcp_list_groups")]
+            async fn list_groups(&self, ctx: &Ctx, req: GetVersionRequest)
+                -> Result<VersionResponse, VersionError>;
+        }"#,
+    );
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(
+        written[0].contains("is the tool `mcp_list_groups`"),
+        "{written:?}"
+    );
+}
+
+#[test]
+fn a_prompt_named_after_a_tool_of_the_groups_is_not_refused() {
+    assert_eq!(
+        mcp_refusals_of(
+            r#"pub trait DocumentService<Ctx> {
+                /// Guides the model.
+                #[service_schema_op(mcp(prompt, name = "mcp_list_groups"))]
+                async fn configure(&self, ctx: &Ctx, name: String) -> Result<String, VersionError>;
+            }"#
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_skill_named_after_the_skill_of_the_groups_is_refused() {
+    assert_eq!(
+        mcp_refusals_of(
+            r#"pub trait DocumentService<Ctx> {
+                /// Writes the release notes.
+                #[service_schema_op(mcp(skill = "mcp-tool-groups"))]
+                async fn notes(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;
+            }"#
+        ),
+        [
+            "service_schema: the skill `mcp-tool-groups` is the skill of the groups on every \
+             server\n       give this skill another name"
+        ]
+    );
 }

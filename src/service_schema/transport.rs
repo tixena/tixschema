@@ -5,19 +5,21 @@ pub mod http_rest;
 pub mod mcp;
 mod ws_rpc;
 
-use super::parse::ServiceDef;
+use super::parse::{ServiceDef, written};
 use crate::rename_rule::RenameRule;
 use proc_macro2::TokenStream;
 use quote::format_ident;
 use syn::meta::{ParseNestedMeta, parser};
+use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned as _;
 use syn::token::Paren;
-use syn::{Expr, ExprLit, Ident, Lit, LitStr, parse::Parser as _};
+use syn::{Expr, ExprLit, Ident, Lit, LitStr, Token, parse::Parser as _};
 
 const TRANSPORTS_ARGUMENT: &str = "transports";
 const NON_EXHAUSTIVE_ARGUMENT: &str = "non_exhaustive";
 const MCP_ARGUMENT: &str = "mcp";
 const MCP_SKILLS_KEY: &str = "skills";
+const MCP_GROUPS_KEY: &str = "groups";
 const OPENAPI_ARGUMENT: &str = "openapi";
 const OPENAPI_PATH_KEY: &str = "path";
 const OPENAPI_TITLE_KEY: &str = "title";
@@ -27,7 +29,8 @@ const UNKNOWN_ARGUMENT_MESSAGE: &str = concat!(
     "service_schema: unknown `service_schema` argument\n",
     "       the arguments are `transports`, written `transports = [\"amqp_rpc\"]`,\n",
     "       `non_exhaustive`, written bare, `openapi`, written bare or ",
-    "`openapi(title = \"...\", path = \"...\")`, and `mcp`, written `mcp(skills = \"skills\")`"
+    "`openapi(title = \"...\", path = \"...\")`, and `mcp`, written `mcp(skills = \"skills\")` ",
+    "or `mcp(groups(lookups = \"...\"))`"
 );
 
 const UNKNOWN_OPENAPI_KEY_MESSAGE: &str = concat!(
@@ -37,8 +40,9 @@ const UNKNOWN_OPENAPI_KEY_MESSAGE: &str = concat!(
 
 const UNKNOWN_MCP_KEY_MESSAGE: &str = concat!(
     "service_schema: unknown `mcp` argument\n",
-    "       the argument is `skills`, written `skills = \"skills\"`: a folder, relative to the ",
-    "crate's `Cargo.toml`, with one directory for each skill"
+    "       the arguments are `skills`, written `skills = \"skills\"`: a folder, relative to the ",
+    "crate's `Cargo.toml`, with one directory for each skill, and `groups`, written ",
+    "`groups(lookups = \"Finds a document by its identifier.\")`: the groups of tools the service declares"
 );
 
 const OPENAPI_PATH_SHAPE_MESSAGE: &str =
@@ -62,6 +66,10 @@ const OPENAPI_SHAPE_MESSAGE: &str = concat!(
 /// Everything `#[service_schema(...)]`'s own arguments say, read once by [`parse_arguments`].
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct ServiceArguments {
+    /// `mcp(groups(...))`: the groups of tools the service declares, in the order written.
+    pub groups: Vec<GroupArgument>,
+    /// The `groups` key as written, which a refusal of the groups is spanned on.
+    pub groups_key: Option<Ident>,
     /// Whether the generated types carry `#[non_exhaustive]`.
     pub non_exhaustive: bool,
     /// `Some` where the service asked for `openapi`.
@@ -70,6 +78,28 @@ pub struct ServiceArguments {
     pub skills: Option<LitStr>,
     /// The transports asked for, in the order written. Nothing sorts or dedupes it.
     pub transports: Vec<Transport>,
+}
+
+/// One group `mcp(groups(...))` declares.
+#[derive(Debug, Eq, PartialEq)]
+pub struct GroupArgument {
+    /// The text after `=`, where the group has one.
+    pub description: Option<LitStr>,
+    /// The group as written.
+    pub name: Ident,
+}
+
+impl Parse for GroupArgument {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let name: Ident = input.parse()?;
+        let description = if input.peek(Token![=]) {
+            input.parse::<Token![=]>()?;
+            Some(input.parse::<LitStr>()?)
+        } else {
+            None
+        };
+        Ok(Self { description, name })
+    }
 }
 
 /// What `openapi` or `openapi(...)` asked for.
@@ -282,7 +312,7 @@ pub fn emit(
 /// ```text
 /// error: service_schema: unknown `service_schema` argument
 ///               the arguments are `transports`, written `transports = ["amqp_rpc"]`,
-///               `non_exhaustive`, written bare, `openapi`, written bare or `openapi(title = "...", path = "...")`, and `mcp`, written `mcp(skills = "skills")`
+///               `non_exhaustive`, written bare, `openapi`, written bare or `openapi(title = "...", path = "...")`, and `mcp`, written `mcp(skills = "skills")` or `mcp(groups(lookups = "..."))`
 ///   --> tests/zz_probe.rs:11:18
 ///    |
 /// 11 | #[service_schema(transport = ["amqp_rpc"])]
@@ -360,14 +390,17 @@ pub fn parse_arguments(args: TokenStream) -> Result<ServiceArguments, syn::Error
         }
         if meta.path.is_ident(MCP_ARGUMENT) {
             meta.parse_nested_meta(|nested| {
-                if !nested.path.is_ident(MCP_SKILLS_KEY) {
-                    return Err(nested.error(UNKNOWN_MCP_KEY_MESSAGE));
+                if nested.path.is_ident(MCP_SKILLS_KEY) {
+                    let folder = nested.value()?.parse::<LitStr>()?;
+                    if read.skills.replace(folder).is_some() {
+                        return Err(nested.error(UNKNOWN_MCP_KEY_MESSAGE));
+                    }
+                    return Ok(());
                 }
-                let folder = nested.value()?.parse::<LitStr>()?;
-                if read.skills.replace(folder).is_some() {
-                    return Err(nested.error(UNKNOWN_MCP_KEY_MESSAGE));
+                if nested.path.is_ident(MCP_GROUPS_KEY) {
+                    return read_groups_argument(&nested, &mut read);
                 }
-                Ok(())
+                Err(nested.error(UNKNOWN_MCP_KEY_MESSAGE))
             })?;
             return Ok(());
         }
@@ -400,6 +433,69 @@ pub fn parse_arguments(args: TokenStream) -> Result<ServiceArguments, syn::Error
     });
     reader.parse2(args)?;
     Ok(read)
+}
+
+/// Reads `mcp(groups(...))`: a parenthesized list, each entry an identifier alone or followed by
+/// `= "<description>"`, and each group named once.
+fn read_groups_argument(
+    nested: &ParseNestedMeta<'_>,
+    read: &mut ServiceArguments,
+) -> Result<(), syn::Error> {
+    let keyword = nested.path.span();
+    if !read.groups.is_empty() {
+        return Err(syn::Error::new(
+            keyword,
+            groups_message("`groups` is written twice"),
+        ));
+    }
+    if !nested.input.peek(Paren) {
+        return Err(syn::Error::new(
+            keyword,
+            groups_message("it holds no group"),
+        ));
+    }
+    let content;
+    syn::parenthesized!(content in nested.input);
+    let entries = content.parse_terminated(<GroupArgument as Parse>::parse, Token![,])?;
+    if entries.is_empty() {
+        return Err(syn::Error::new(
+            keyword,
+            groups_message("it holds no group"),
+        ));
+    }
+    for (position, entry) in entries.iter().enumerate() {
+        let name = written(&entry.name);
+        if let Some(description) = &entry.description
+            && description.value().is_empty()
+        {
+            return Err(syn::Error::new(
+                description.span(),
+                groups_message(&format!(
+                    "`{name}` has an empty description; write the text, or leave `= \"\"` out"
+                )),
+            ));
+        }
+        if entries
+            .iter()
+            .take(position)
+            .any(|earlier| written(&earlier.name) == name)
+        {
+            return Err(syn::Error::new(
+                entry.name.span(),
+                groups_message(&format!("`{name}` is written twice")),
+            ));
+        }
+    }
+    read.groups = entries.into_iter().collect();
+    read.groups_key = nested.path.get_ident().cloned();
+    Ok(())
+}
+
+fn groups_message(problem: &str) -> String {
+    format!(
+        "service_schema: `mcp(groups(...))` names each group once, as `lookups` or \
+         `lookups = \"<what the group holds>\"`\n       {problem}"
+    )
 }
 
 /// One `title = "..."` or `path = "..."` inside `openapi(...)`, each read at most once.

@@ -376,3 +376,14 @@ fn a_skill_name_the_folder_also_holds_or_another_operation_writes_is_refused() {
         "{twice:?}"
     );
 }
+
+#[test]
+fn a_skills_folder_holding_the_skill_of_the_groups_is_refused() {
+    assert_eq!(
+        read_error("tests/mcp_skills_refused/reserved_name"),
+        concat!(
+            "service_schema: the skill `mcp-tool-groups` is the skill of the groups on every ",
+            "server\n       give this skill another name"
+        )
+    );
+}
