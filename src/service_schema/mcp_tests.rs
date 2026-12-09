@@ -1390,6 +1390,26 @@ fn a_group_is_read_with_the_name_the_service_wrote_for_it() {
 }
 
 #[test]
+fn only_a_grouped_module_holds_the_memory_state_manager() {
+    let mut read = service(DOCUMENTED);
+    let plain = super::transport::mcp::emit(&read, Transport::Mcp).to_string();
+    read.groups = vec![McpGroup {
+        description: None,
+        name: "lookups".to_owned(),
+    }];
+    let grouped = super::transport::mcp::emit(&read, Transport::Mcp).to_string();
+    for name in [
+        "McpClock",
+        "McpGroupChanges",
+        "McpMemoryGroupState",
+        "McpSystemClock",
+    ] {
+        assert!(!plain.contains(name), "{name}");
+        assert!(grouped.contains(name), "{name}");
+    }
+}
+
+#[test]
 fn the_groups_a_service_declares_are_moved_into_it() {
     let mut read = service(DOCUMENTED);
     let wanted = super::transport::parse_arguments(

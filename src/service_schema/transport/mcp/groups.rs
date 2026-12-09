@@ -92,6 +92,288 @@ pub(super) fn types() -> TokenStream {
     }
 }
 
+/// The clock, the state manager that keeps the groups in memory, and its source of changes.
+pub(super) fn memory() -> TokenStream {
+    let clock = memory_clock();
+    let state = memory_state();
+    let manager = memory_manager();
+    let changes = memory_changes();
+    quote! {
+        #clock
+        #state
+        #manager
+        #changes
+    }
+}
+
+fn memory_clock() -> TokenStream {
+    quote! {
+        /// Where the memory state manager reads the time.
+        pub trait McpClock {
+            /// The milliseconds since a moment the clock chose, never going back.
+            fn now_ms(&self) -> u64;
+        }
+
+        /// The clock of the machine, counted from the moment it was made.
+        #[derive(Clone, Copy, Debug)]
+        pub struct McpSystemClock {
+            started: ::std::time::Instant,
+        }
+
+        impl McpSystemClock {
+            /// A clock that counts from now.
+            pub fn new() -> Self {
+                Self { started: ::std::time::Instant::now() }
+            }
+        }
+
+        impl ::core::default::Default for McpSystemClock {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl McpClock for McpSystemClock {
+            fn now_ms(&self) -> u64 {
+                ::core::convert::TryFrom::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+            }
+        }
+    }
+}
+
+fn memory_state() -> TokenStream {
+    quote! {
+        /// The groups that are on for one caller, and the time of the caller's last request.
+        struct McpMemoryCaller {
+            groups: ::std::collections::BTreeSet<::std::string::String>,
+            seen_ms: u64,
+        }
+
+        /// The sources of changes that watch one caller: how many times the groups changed, and a
+        /// slot for each live source that holds the waker of its last poll.
+        #[derive(Default)]
+        struct McpMemoryWatch {
+            changes: u64,
+            issued: u64,
+            slots: ::std::collections::HashMap<u64, ::core::option::Option<::core::task::Waker>>,
+        }
+
+        struct McpMemoryTable<Key> {
+            callers: ::std::collections::HashMap<Key, McpMemoryCaller>,
+            watches: ::std::collections::HashMap<Key, McpMemoryWatch>,
+        }
+
+        /// Keeps the groups of each caller in the memory of this process.
+        pub struct McpMemoryGroupState<Key, Read, Clock = McpSystemClock> {
+            clock: Clock,
+            expiry_ms: u64,
+            read: Read,
+            table: ::std::sync::Mutex<McpMemoryTable<Key>>,
+        }
+
+        impl<Key, Read> McpMemoryGroupState<Key, Read, McpSystemClock> {
+            /// Groups expire `expiry_minutes` after the last request of their caller; `read`
+            /// answers the key of the caller from the request context.
+            pub fn new(expiry_minutes: u32, read: Read) -> Self {
+                Self::with_clock(expiry_minutes, read, McpSystemClock::new())
+            }
+        }
+
+        impl<Key, Read, Clock> McpMemoryGroupState<Key, Read, Clock> {
+            /// `new` with the clock handed in.
+            pub fn with_clock(expiry_minutes: u32, read: Read, clock: Clock) -> Self {
+                Self {
+                    clock,
+                    expiry_ms: u64::from(expiry_minutes) * 60_000,
+                    read,
+                    table: ::std::sync::Mutex::new(McpMemoryTable {
+                        callers: ::std::collections::HashMap::new(),
+                        watches: ::std::collections::HashMap::new(),
+                    }),
+                }
+            }
+        }
+    }
+}
+
+fn memory_manager() -> TokenStream {
+    quote! {
+        impl<Key, Read, Clock> McpMemoryGroupState<Key, Read, Clock>
+        where
+            Key: ::core::cmp::Eq + ::core::hash::Hash,
+            Clock: McpClock,
+        {
+            fn groups_on(&self, key: &Key) -> ::core::result::Result<::std::vec::Vec<::std::string::String>, McpGroupStateFailed> {
+                let ::core::result::Result::Ok(mut table) = self.table.lock() else {
+                    return ::core::result::Result::Err(McpGroupStateFailed::new());
+                };
+                ::core::result::Result::Ok(
+                    self.live(&mut table, key)
+                        .map(|caller| caller.groups.iter().cloned().collect())
+                        .unwrap_or_default(),
+                )
+            }
+
+            /// The entry of `key`, dropped first where its caller was last seen `expiry_ms` ago.
+            fn live<'table>(&self, table: &'table mut McpMemoryTable<Key>, key: &Key) -> ::core::option::Option<&'table mut McpMemoryCaller> {
+                let now = self.clock.now_ms();
+                if table.callers.get(key).is_some_and(|caller| now.saturating_sub(caller.seen_ms) >= self.expiry_ms) {
+                    table.callers.remove(key);
+                }
+                table.callers.get_mut(key)
+            }
+
+            fn renewed(&self, key: &Key) {
+                let ::core::result::Result::Ok(mut table) = self.table.lock() else {
+                    return;
+                };
+                let now = self.clock.now_ms();
+                if let ::core::option::Option::Some(caller) = self.live(&mut table, key) {
+                    caller.seen_ms = now;
+                }
+            }
+
+            fn switched(&self, key: Key, group: &str, on: bool) -> ::core::result::Result<(), McpGroupStateFailed> {
+                let ::core::result::Result::Ok(mut table) = self.table.lock() else {
+                    return ::core::result::Result::Err(McpGroupStateFailed::new());
+                };
+                let now = self.clock.now_ms();
+                let held = self.live(&mut table, &key).is_some_and(|caller| caller.groups.contains(group));
+                if held == on {
+                    return ::core::result::Result::Ok(());
+                }
+                if let ::core::option::Option::Some(watch) = table.watches.get_mut(&key) {
+                    watch.changes += 1;
+                    for waker in watch.slots.values_mut().filter_map(::core::option::Option::take) {
+                        waker.wake();
+                    }
+                }
+                if on {
+                    table
+                        .callers
+                        .entry(key)
+                        .or_insert_with(|| McpMemoryCaller { groups: ::std::collections::BTreeSet::new(), seen_ms: now })
+                        .groups
+                        .insert(group.to_owned());
+                } else {
+                    let emptied = table.callers.get_mut(&key).is_some_and(|caller| {
+                        caller.groups.remove(group);
+                        caller.groups.is_empty()
+                    });
+                    if emptied {
+                        table.callers.remove(&key);
+                    }
+                }
+                ::core::result::Result::Ok(())
+            }
+        }
+
+        impl<Ctx, Key, Read, Clock> McpGroupState<Ctx> for McpMemoryGroupState<Key, Read, Clock>
+        where
+            Ctx: ::core::marker::Sync,
+            Key: ::core::cmp::Eq + ::core::hash::Hash + ::core::marker::Send,
+            Read: ::core::ops::Fn(&Ctx) -> Key + ::core::marker::Sync,
+            Clock: McpClock + ::core::marker::Sync,
+        {
+            fn enabled(&self, ctx: &Ctx) -> impl ::core::future::Future<Output = ::core::result::Result<::std::vec::Vec<::std::string::String>, McpGroupStateFailed>> + ::core::marker::Send {
+                ::core::future::ready(self.groups_on(&(self.read)(ctx)))
+            }
+
+            fn seen(&self, ctx: &Ctx) -> impl ::core::future::Future<Output = ()> + ::core::marker::Send {
+                ::core::future::ready(self.renewed(&(self.read)(ctx)))
+            }
+
+            fn set(&self, ctx: &Ctx, group: &str, on: bool) -> impl ::core::future::Future<Output = ::core::result::Result<(), McpGroupStateFailed>> + ::core::marker::Send {
+                ::core::future::ready(self.switched((self.read)(ctx), group, on))
+            }
+        }
+    }
+}
+
+fn memory_changes() -> TokenStream {
+    quote! {
+        impl<Key, Read, Clock> McpMemoryGroupState<Key, Read, Clock>
+        where
+            Key: ::core::clone::Clone + ::core::cmp::Eq + ::core::hash::Hash,
+        {
+            /// The changes of the groups of the caller of `ctx`, for a `subscriptions/listen` of
+            /// that caller.
+            pub fn changes<Ctx>(&self, ctx: &Ctx) -> McpGroupChanges<'_, Key, Read, Clock>
+            where
+                Read: ::core::ops::Fn(&Ctx) -> Key,
+            {
+                let key = (self.read)(ctx);
+                let seen = self.table.lock().ok().map(|mut table| {
+                    let watch = table.watches.entry(key.clone()).or_default();
+                    let slot = watch.issued;
+                    watch.issued += 1;
+                    watch.slots.insert(slot, ::core::option::Option::None);
+                    (slot, watch.changes)
+                });
+                McpGroupChanges { key, seen, state: self }
+            }
+        }
+
+        /// The changes of the groups of one caller, from `McpMemoryGroupState::changes`.
+        pub struct McpGroupChanges<'state, Key, Read, Clock>
+        where
+            Key: ::core::clone::Clone + ::core::cmp::Eq + ::core::hash::Hash,
+        {
+            key: Key,
+            seen: ::core::option::Option<(u64, u64)>,
+            state: &'state McpMemoryGroupState<Key, Read, Clock>,
+        }
+
+        impl<Key, Read, Clock> McpGroupChanges<'_, Key, Read, Clock>
+        where
+            Key: ::core::clone::Clone + ::core::cmp::Eq + ::core::hash::Hash + ::core::marker::Send + ::core::marker::Sync,
+            Read: ::core::marker::Sync,
+            Clock: ::core::marker::Sync,
+        {
+            /// Resolves when a group of the caller is turned on or off. It holds no deadline and
+            /// answers `None` only where the lock of the state manager is poisoned.
+            pub async fn next(&mut self) -> ::core::option::Option<McpChange> {
+                let (slot, seen) = self.seen?;
+                ::core::future::poll_fn(|cx| {
+                    let ::core::result::Result::Ok(mut table) = self.state.table.lock() else {
+                        return ::core::task::Poll::Ready(::core::option::Option::None);
+                    };
+                    let ::core::option::Option::Some(watch) = table.watches.get_mut(&self.key) else {
+                        return ::core::task::Poll::Ready(::core::option::Option::None);
+                    };
+                    if watch.changes != seen {
+                        self.seen = ::core::option::Option::Some((slot, watch.changes));
+                        return ::core::task::Poll::Ready(::core::option::Option::Some(McpChange::ToolsListChanged));
+                    }
+                    watch.slots.insert(slot, ::core::option::Option::Some(cx.waker().clone()));
+                    ::core::task::Poll::Pending
+                })
+                .await
+            }
+        }
+
+        impl<Key, Read, Clock> ::core::ops::Drop for McpGroupChanges<'_, Key, Read, Clock>
+        where
+            Key: ::core::clone::Clone + ::core::cmp::Eq + ::core::hash::Hash,
+        {
+            fn drop(&mut self) {
+                let ::core::result::Result::Ok(mut table) = self.state.table.lock() else {
+                    return;
+                };
+                let ::core::option::Option::Some((slot, _seen)) = self.seen else {
+                    return;
+                };
+                if let ::core::option::Option::Some(watch) = table.watches.get_mut(&self.key) {
+                    watch.slots.remove(&slot);
+                    if watch.slots.is_empty() {
+                        table.watches.remove(&self.key);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What the groups answer: `tools/list` for each caller, the three tools, and the call of `seen`.
 pub(super) fn functions(module: &Ident) -> TokenStream {
     let held = held();

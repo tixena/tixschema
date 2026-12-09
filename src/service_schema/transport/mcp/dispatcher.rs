@@ -63,6 +63,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
     let http_entry = http_entry();
     let http_serving = http_serving(grouped);
     let grouping_types = grouped.then(groups::types);
+    let grouping_memory = grouped.then(groups::memory);
     let grouping_functions = grouped.then(|| groups::functions(&module));
     let refusal_type = if service.operations.is_empty() {
         TokenStream::new()
@@ -83,6 +84,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 #types
                 #refusal_type
                 #grouping_types
+                #grouping_memory
                 #writer_types
                 #listen_types
                 #catalog

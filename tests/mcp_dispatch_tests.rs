@@ -62,6 +62,10 @@ mod group_tests;
 mod group_skill_tests;
 
 #[cfg(test)]
+#[path = "mcp_dispatch_tests/memory_tests.rs"]
+mod memory_tests;
+
+#[cfg(test)]
 #[path = "mcp_dispatch_tests/scope_list_tests.rs"]
 mod scope_list_tests;
 
