@@ -126,7 +126,7 @@ async function main() {
     (route) => [route.method, route.path, route.operation],
   );
   console.log(JSON.stringify({ sent, overHttp, inbound, overWs, noted, faults, routes, names: NAMES }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

@@ -101,7 +101,7 @@ async function main() {
     listens.push({ reply: reply ?? null, written });
   }
   console.log(JSON.stringify({ answers, reached: calls, http: answered, scopes, listens }));
-  process.exit(0);
+  process.stdout.write('', () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 ";
@@ -141,7 +141,7 @@ async function main() {
     outcomes[label] = outcome(await calls[label]());
   }
   console.log(JSON.stringify({ outcomes, seen }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

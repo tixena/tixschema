@@ -54,7 +54,32 @@ pub fn registry_items(service: &ServiceDef) -> TokenStream {
         .iter()
         .flat_map(|folder| folder.skills.iter())
         .map(|skill| ("skill", skill.name.clone()));
-    let (kinds, names): (Vec<_>, Vec<_>) = listed.chain(folder_skills).unzip();
+    let declared_groups = service
+        .groups
+        .iter()
+        .map(|group| ("group", group.name.clone()));
+    let (kinds, names): (Vec<_>, Vec<_>) =
+        listed.chain(folder_skills).chain(declared_groups).unzip();
+    let groups = service.groups.iter().map(|group| {
+        let name = &group.name;
+        let description = group.description.as_deref().map_or_else(
+            || quote! { ::core::option::Option::None },
+            |text| quote! { ::core::option::Option::Some(#text) },
+        );
+        quote! { (#name, #description) }
+    });
+    let (grouped_tools, tool_groups): (Vec<String>, Vec<String>) = service
+        .operations
+        .iter()
+        .filter(|operation| operation.is_mcp_tool())
+        .filter_map(|operation| {
+            operation
+                .mcp
+                .group
+                .as_ref()
+                .map(|(group, _)| (operation.mcp_tool_name().to_owned(), group.clone()))
+        })
+        .unzip();
     let scopes = scopes_method(service);
     let listed_resources = resources_methods(service);
     let read_inputs = read_inputs_method(service);
@@ -85,6 +110,14 @@ pub fn registry_items(service: &ServiceDef) -> TokenStream {
 
         #[doc = " Every tool, prompt, resource and resource template the service lists, as `(<kind>, <name>)`."]
         pub const MCP_NAMES: &'static [(&'static str, &'static str)] = &[#((#kinds, #names)),*];
+
+        #[doc = " The groups of tools the service declares, as `(<name>, <description>)`, in the order written."]
+        pub const MCP_GROUPS: &'static [(&'static str, ::core::option::Option<&'static str>)] =
+            &[#(#groups),*];
+
+        #[doc = " The group of each tool that names one, as `(<tool>, <group>)`, in the order the trait declares the tools."]
+        pub const MCP_TOOL_GROUPS: &'static [(&'static str, &'static str)] =
+            &[#((#grouped_tools, #tool_groups)),*];
     }
 }
 

@@ -1753,10 +1753,10 @@ fn unused_locals_bundle() -> String {
 /// The MCP server and client of each service of `mcp_note_services`, one bundle per service,
 /// beside the real `zod`.
 #[cfg(feature = "zod")]
-fn mcp_alone_bundles() -> [(&'static str, String); 5] {
+fn mcp_alone_bundles() -> [(&'static str, String); 6] {
     use crate::mcp_note_services::{
         NoteBlocksServiceSchema, NoteCount, NoteCountServiceSchema, NoteGreetingServiceSchema,
-        NoteMissing, NotePreviewServiceSchema, NoteReviewServiceSchema,
+        NoteGroupedServiceSchema, NoteMissing, NotePreviewServiceSchema, NoteReviewServiceSchema,
     };
     macro_rules! alone {
         ($service:ident $(, $content:ident)?) => {
@@ -1787,6 +1787,7 @@ fn mcp_alone_bundles() -> [(&'static str, String); 5] {
             alone!(NoteBlocksServiceSchema, ts_mcp_content),
         ),
         ("unused-mcp-plain", alone!(NoteCountServiceSchema)),
+        ("unused-mcp-groups", alone!(NoteGroupedServiceSchema)),
     ]
 }
 

@@ -3,17 +3,22 @@
 /// One module per dispatcher, one test per entry point, so that every function the dispatcher
 /// emits is used.
 macro_rules! listens_through_every_entry_point_of {
-    ($name:ident, $module:ident, $schema:ident, $service:expr, $ctx:expr) => {
+    ($name:ident, $module:ident, $schema:ident, $service:expr, $ctx:expr $(, $groups:ident)?) => {
         mod $name {
             use super::*;
 
             static ENDPOINT: $module::McpEndpoint =
-                $module::McpEndpoint::new(&[$schema::MCP_NAMES], &[$module::catalog]);
+                $module::McpEndpoint::new(
+                    &[$schema::MCP_NAMES],
+                    &[$module::catalog]
+                    $(, &[$schema::$groups])?
+                );
             const SETTINGS: $module::McpHttpSettings<'static> = $module::McpHttpSettings::new(&[], None);
 
             fn script() -> VecDeque<$module::McpChange> {
                 VecDeque::from([
                     $module::McpChange::ResourcesListChanged,
+                    $module::McpChange::ToolsListChanged,
                     $module::McpChange::ResourceUpdated {
                         uri: WATCHED.to_owned(),
                     },

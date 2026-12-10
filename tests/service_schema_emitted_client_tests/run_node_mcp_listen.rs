@@ -188,7 +188,7 @@ async function main() {
     cancelled: { reply: cancelledReply ?? null, running: 0, start, written: cancelOut.written },
     gone: { reply: goneReply ?? null, written: goneOut.written },
   }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

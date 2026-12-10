@@ -91,7 +91,7 @@ async function main() {
   ];
   server.close();
   console.log(JSON.stringify(results));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -188,7 +188,7 @@ async function main() {
   results.archiveUnmapped = await status(createArchiveClientServiceHttpDispatcher, archiveImpl, req("POST", "/check-archive", jsonBody("a1")));
 
   console.log(JSON.stringify(results));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -219,7 +219,7 @@ async function main() {
     bad: await answered({ method: "POST", path: "/search", query: "", headers: [], body: new TextEncoder().encode(JSON.stringify({ limit: "abc", verbose: true })) }),
   };
   console.log(JSON.stringify(results));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -248,7 +248,7 @@ async function main() {
     anon: await answered("/thumbnails/anon"),
   };
   console.log(JSON.stringify(results));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -328,7 +328,7 @@ async function main() {
     badType: await answered("/files/bad-type"),
   };
   console.log(JSON.stringify(results));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -359,7 +359,7 @@ async function main() {
     missingFile: await answered([["title", "no-file"]]),
   };
   console.log(JSON.stringify(results));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -388,7 +388,7 @@ async function main() {
     absent: await answered([]),
   };
   console.log(JSON.stringify(results));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -407,7 +407,7 @@ async function main() {
     { method: "GET", path: "/pulse", query: "", headers: [], body: new Uint8Array() },
   );
   console.log(JSON.stringify({ status: response.status, headers: response.headers, bodyBytes: Array.from(response.body) }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -435,7 +435,7 @@ async function main() {
     missing: await answered("/orgs/acme/labels/missing"),
   };
   console.log(JSON.stringify(results));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -530,7 +530,7 @@ async function main() {
   }
   socketTransport.close();
   console.log(JSON.stringify(results, (_, held) => (held instanceof Uint8Array ? Array.from(held) : held)));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

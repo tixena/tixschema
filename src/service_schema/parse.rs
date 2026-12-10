@@ -18,8 +18,8 @@ use syn::parse::Parse;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::{
-    Attribute, FnArg, GenericArgument, GenericParam, Ident, ItemTrait, LitInt, LitStr, Pat,
-    PathArguments, ReturnType, Token, TraitItem, TraitItemFn, Type,
+    Attribute, Expr, ExprLit, FnArg, GenericArgument, GenericParam, Ident, ItemTrait, Lit, LitInt,
+    LitStr, Pat, PathArguments, ReturnType, Token, TraitItem, TraitItemFn, Type,
 };
 
 /// The per-operation directive, read and then stripped before the trait is emitted.
@@ -99,11 +99,22 @@ pub struct ServiceDef {
     /// Every message the macro declares for this service, in declaration order: one per operation
     /// that named none.
     pub generated_messages: Vec<GeneratedMessage>,
+    /// The groups `mcp(groups(...))` declares, in the order written.
+    pub groups: Vec<McpGroup>,
     /// The trait as declared: `BillingService`.
     pub ident: Ident,
     pub operations: Vec<OperationDef>,
     /// The folder `mcp(skills = "...")` names, read at expansion.
     pub skills: Option<SkillsFolder>,
+}
+
+/// One group of tools a service declares.
+#[derive(Clone)]
+pub struct McpGroup {
+    /// The text `mcp_list_groups` answers for the group, where this service writes it.
+    pub description: Option<String>,
+    /// The group's name, with a raw identifier's `r#` dropped by `parse::written`.
+    pub name: String,
 }
 
 impl ServiceDef {
@@ -536,6 +547,8 @@ pub struct McpDirective {
     pub content: Option<proc_macro2::Span>,
     /// `destructive = <bool>`: the tool's `destructiveHint`.
     pub destructive: Option<bool>,
+    /// `group = "<name>"`: the group the tool is in, with the span of its literal.
+    pub group: Option<(String, proc_macro2::Span)>,
     /// `header(<argument> = "<Header-Name>")`: each argument marked `x-mcp-header`, with the
     /// header it is mirrored into.
     pub header: Vec<(Ident, String)>,
@@ -1065,6 +1078,10 @@ fn read_mcp_directive(
             read.destructive = Some(mcp_bool(&inner, operation, "destructive")?);
             return Ok(());
         }
+        if inner.path.is_ident("group") {
+            read_mcp_group(&inner, operation, read)?;
+            return Ok(());
+        }
         if inner.path.is_ident("open_world") {
             read.open_world = Some(mcp_bool(&inner, operation, "open_world")?);
             return Ok(());
@@ -1127,12 +1144,7 @@ fn read_mcp_directive(
             return Ok(());
         }
         if inner.path.is_ident("header") {
-            inner.parse_nested_meta(|bound| {
-                let argument = bound.path.require_ident()?.clone();
-                let header = non_empty_mcp_text(&bound, operation, "header")?;
-                read.header.push((argument, header));
-                Ok(())
-            })?;
+            read_mcp_header(&inner, operation, read)?;
             return Ok(());
         }
         Err(inner.error(unknown_mcp_key_message(operation)))
@@ -1154,6 +1166,55 @@ fn read_mcp_resource(
         segments: parse_path_template(&uri, RESOURCE_URI)?,
         uri: uri.value(),
     })
+}
+
+/// Reads `group = "<name>"`, the group one tool is in. A `group` written twice, and a value that is
+/// no string literal, earn one refusal: an operation is in one group or in none.
+fn read_mcp_group(
+    inner: &ParseNestedMeta<'_>,
+    operation: &Ident,
+    read: &mut McpDirective,
+) -> Result<(), syn::Error> {
+    if read.group.is_some() || !inner.input.peek(Token![=]) {
+        return Err(syn::Error::new(inner.path.span(), group_message(operation)));
+    }
+    let value: Expr = inner.value()?.parse()?;
+    let Expr::Lit(ExprLit {
+        lit: Lit::Str(named),
+        attrs: _attrs,
+    }) = value
+    else {
+        return Err(syn::Error::new(value.span(), group_message(operation)));
+    };
+    if named.value().is_empty() {
+        return Err(syn::Error::new(
+            named.span(),
+            empty_mcp_text_message(operation, "group"),
+        ));
+    }
+    read.group = Some((named.value(), named.span()));
+    Ok(())
+}
+
+/// Reads `header(<argument> = "<Header-Name>")`, each argument marked `x-mcp-header`.
+fn read_mcp_header(
+    inner: &ParseNestedMeta<'_>,
+    operation: &Ident,
+    read: &mut McpDirective,
+) -> Result<(), syn::Error> {
+    inner.parse_nested_meta(|bound| {
+        let argument = bound.path.require_ident()?.clone();
+        let header = non_empty_mcp_text(&bound, operation, "header")?;
+        read.header.push((argument, header));
+        Ok(())
+    })
+}
+
+fn group_message(operation: &Ident) -> String {
+    format!(
+        "service_schema: operation `{operation}` writes `group` in `mcp(...)` twice or with a \
+         list\n       an operation is in one group or in none; write `group = \"lookups\"`"
+    )
 }
 
 fn read_cache_scope(inner: &ParseNestedMeta<'_>, operation: &Ident) -> Result<String, syn::Error> {
@@ -1376,7 +1437,7 @@ fn unknown_mcp_key_message(operation: &Ident) -> String {
          update = \"<operation>\")`, \
          `completes(resource = \"<operation>\", parameter = \"<argument>\")` or \
          `completes(prompt = \"<operation>\", parameter = \"<argument>\")`, `ttl_ms`, \
-         `cache_scope`, `skill`, `content` and `interview(arm = \"<Arm>\", answers = <argument>)` or \
+         `cache_scope`, `skill`, `group = \"...\"`, `content` and `interview(arm = \"<Arm>\", answers = <argument>)` or \
          `interview(arm = \"<Arm>\", url)`"
     )
 }
@@ -1474,6 +1535,7 @@ pub fn parse_service(declared: &ItemTrait) -> Result<ServiceDef, syn::Error> {
         context_param,
         doc: rustdoc_text(&declared.attrs),
         generated_messages: operations.iter().filter_map(generated_message).collect(),
+        groups: Vec::new(),
         ident: declared.ident.clone(),
         operations,
         skills: None,

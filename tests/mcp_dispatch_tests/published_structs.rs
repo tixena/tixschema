@@ -59,11 +59,16 @@ macro_rules! built_and_read_back {
 
                 assert_eq!(
                     format!("{:?}", dispatcher::McpAdmitted::new(7_u8)),
-                    "McpAdmitted { ctx: 7, server_name: None }"
+                    "McpAdmitted { ctx: 7, scopes: None, server_name: None }"
                 );
                 assert_eq!(
                     format!("{:?}", dispatcher::McpAdmitted::named(8_u8, "Workspace-acme".to_owned())),
-                    "McpAdmitted { ctx: 8, server_name: Some(\"Workspace-acme\") }"
+                    "McpAdmitted { ctx: 8, scopes: None, server_name: Some(\"Workspace-acme\") }"
+                );
+
+                assert_eq!(
+                    format!("{:?}", dispatcher::McpAdmitted::new(9_u8).with_scopes(vec!["documents:read".to_owned()])),
+                    "McpAdmitted { ctx: 9, scopes: Some([\"documents:read\"]), server_name: None }"
                 );
 
                 let in_flight = dispatcher::McpInFlight::default();

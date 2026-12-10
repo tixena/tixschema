@@ -47,7 +47,7 @@ async function main() {
   }
   const scopes = input.queries.map(([method, name]) => stacksServiceMcpScopes(method, name ?? undefined));
   console.log(JSON.stringify({ answers, scopes }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "##;

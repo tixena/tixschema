@@ -1,6 +1,7 @@
 //! Five MCP services of one operation each, whose server and client in every language write a
 //! different set of the module-private helpers: a prompt answering messages, a prompt answering
-//! text, a content pair, a list of content blocks and a plain tool.
+//! text, a content pair, a list of content blocks and a plain tool. A sixth declares a group of
+//! tools.
 
 use core::future::{Future, ready};
 use core::pin::pin;
@@ -70,6 +71,17 @@ pub trait NoteCountService<Ctx> {
     async fn count(&self, ctx: &Ctx, label: String) -> Result<NoteCount, NoteMissing>;
 }
 
+/// Keeps notes in groups.
+#[service_schema(transports = ["mcp"], mcp(groups(archived = "Finds an archived note by its title.")))]
+pub trait NoteGroupedService<Ctx> {
+    /// Counts the notes of one shelf.
+    async fn tally(&self, ctx: &Ctx, label: String) -> Result<NoteCount, NoteMissing>;
+
+    /// Counts the archived notes of one shelf.
+    #[service_schema_op(mcp(group = "archived", scopes = ["notes:read"]))]
+    async fn tally_archived(&self, ctx: &Ctx, label: String) -> Result<NoteCount, NoteMissing>;
+}
+
 /// Implements each service above, so that none of the traits is dead code.
 pub struct NoteShelf;
 
@@ -119,6 +131,21 @@ impl NoteCountService<()> for NoteShelf {
     }
 }
 
+impl NoteGroupedService<()> for NoteShelf {
+    async fn tally(&self, _ctx: &(), label: String) -> Result<NoteCount, NoteMissing> {
+        ready(()).await;
+        Ok(NoteCountDraft {
+            notes: u32::try_from(label.len()).unwrap(),
+        }
+        .into())
+    }
+
+    async fn tally_archived(&self, _ctx: &(), _label: String) -> Result<NoteCount, NoteMissing> {
+        ready(()).await;
+        Err(NoteMissing::NotFound)
+    }
+}
+
 /// The answer of `answering`, which never suspends, so one poll answers it.
 fn poll_once<Answered>(answering: Answered) -> Option<Answered::Output>
 where
@@ -135,7 +162,7 @@ where
 }
 
 #[test]
-fn the_five_services_are_implementable_and_callable() {
+fn the_six_services_are_implementable_and_callable() {
     let title = || "first".to_owned();
     assert_eq!(
         poll_once(NoteReviewService::review_note(&NoteShelf, &(), title())).unwrap(),
@@ -159,5 +186,13 @@ fn the_five_services_are_implementable_and_callable() {
     assert_eq!(
         poll_once(NoteCountService::count(&NoteShelf, &(), title())).unwrap(),
         Ok(NoteCountDraft { notes: 5 }.into())
+    );
+    assert_eq!(
+        poll_once(NoteGroupedService::tally(&NoteShelf, &(), title())).unwrap(),
+        Ok(NoteCountDraft { notes: 5 }.into())
+    );
+    assert_eq!(
+        poll_once(NoteGroupedService::tally_archived(&NoteShelf, &(), title())).unwrap(),
+        Err(NoteMissing::NotFound)
     );
 }

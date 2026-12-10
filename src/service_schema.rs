@@ -35,8 +35,10 @@ pub fn exec_service_schema(args: TokenStream, input: TokenStream) -> TokenStream
             // Both wire-carrier gaps are answered together, for the same reason as above: a service
             // tripping both is told about each rather than about whichever was read first.
             let skills_refusal = read_skills(&mut service, &wanted);
+            let groups_refusal = read_groups(&mut service, &wanted);
             let combined_refusal = [
                 skills_refusal,
+                groups_refusal,
                 multipart_envelope_refusal(&service, &wanted.transports),
                 stream_envelope_refusal(&service, &wanted.transports),
                 reserved_header_out_refusal(&service, &wanted.transports),
@@ -147,6 +149,32 @@ fn read_skills(
         }
         Err(refusal) => Some(refusal),
     }
+}
+
+/// Moves the groups `mcp(groups(...))` declares into `service`, or refuses them: written on a
+/// service that does not ask for `mcp`.
+fn read_groups(
+    service: &mut parse::ServiceDef,
+    wanted: &transport::ServiceArguments,
+) -> Option<syn::Error> {
+    let key = wanted.groups_key.as_ref()?;
+    if !wanted.transports.contains(&transport::Transport::Mcp) {
+        return Some(syn::Error::new(
+            key.span(),
+            "service_schema: `mcp(groups(...))` declares groups of tools for the `mcp` transport, \
+             and this service does not ask for it\n       \
+             add \"mcp\" to `transports`, or remove `mcp(groups(...))`",
+        ));
+    }
+    service.groups = wanted
+        .groups
+        .iter()
+        .map(|group| parse::McpGroup {
+            description: group.description.as_ref().map(syn::LitStr::value),
+            name: parse::written(&group.name),
+        })
+        .collect();
+    None
 }
 
 /// Refuses a `body = "multipart"` operation's file part on a service that also declares an

@@ -127,7 +127,7 @@ async function main() {
     });
   }
   console.log(JSON.stringify(answered));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -276,7 +276,7 @@ for (const [name, read, text] of HELD_APART) {
   });
 }
 console.log(JSON.stringify(answered));
-process.exit(0);
+process.stdout.write("", () => process.exit(0));
 "#;
 
 /// A level held to `2`, as an `f64` and as a `u32`.

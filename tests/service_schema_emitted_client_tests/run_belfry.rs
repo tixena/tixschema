@@ -81,7 +81,7 @@ async function main() {
     ws.push({ reply, rung });
   }
   console.log(JSON.stringify({ http, ws }));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;
@@ -175,7 +175,7 @@ async function main() {
   clientSocket.close();
   straySocket.close();
   console.log(JSON.stringify(report));
-  process.exit(0);
+  process.stdout.write("", () => process.exit(0));
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 "#;

@@ -37,6 +37,43 @@ mod counsel_mcp;
 mod counsel_client;
 
 #[cfg(test)]
+#[macro_use]
+#[path = "mcp_dispatch_tests/groups.rs"]
+mod groups;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/lookup_mcp.rs"]
+mod lookup_mcp;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/lookup_client.rs"]
+mod lookup_client;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/group_client_tests.rs"]
+mod group_client_tests;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/group_tests.rs"]
+mod group_tests;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/group_notice_tests.rs"]
+mod group_notice_tests;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/group_skill_tests.rs"]
+mod group_skill_tests;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/memory_tests.rs"]
+mod memory_tests;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/scope_list_tests.rs"]
+mod scope_list_tests;
+
+#[cfg(test)]
 #[path = "mcp_dispatch_tests/prompt_tests.rs"]
 mod prompt_tests;
 
@@ -128,6 +165,8 @@ use approval::{ApprovalService, ApprovalServiceSchema, approval_service_schema};
 #[cfg(test)]
 use counsel::{CounselService, CounselServiceSchema, counsel_service_schema};
 #[cfg(test)]
+use groups::{LookupService, LookupServiceSchema, lookup_service_schema};
+#[cfg(test)]
 use job::{JobService, JobServiceSchema, job_service_schema};
 #[cfg(test)]
 use tests::{
@@ -148,6 +187,7 @@ mod published {
         counsel_mcp,
         document_mcp,
         export_mcp,
-        job_mcp
+        job_mcp,
+        lookup_mcp
     );
 }

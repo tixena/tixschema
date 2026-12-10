@@ -14,6 +14,9 @@ const DESCRIPTION_LIMIT: usize = 1024;
 const NAME_LIMIT: usize = 64;
 const MANIFEST: &str = "SKILL.md";
 
+/// The skill every server lists the groups of its tools through, which no service may declare.
+pub const RESERVED_SKILL_NAME: &str = "mcp-tool-groups";
+
 /// Every skill of the folder, by name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SkillsFolder {
@@ -83,6 +86,14 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
         return Some("holds two `-` together");
     }
     None
+}
+
+/// Why the skill `name` is refused: it is the skill of the groups on every server.
+pub fn reserved_skill_message(name: &str) -> String {
+    format!(
+        "service_schema: the skill `{name}` is the skill of the groups on every server\n       \
+         give this skill another name"
+    )
 }
 
 /// The frontmatter text a transport writes ahead of a generated `SKILL.md`: the name, written
@@ -191,6 +202,9 @@ fn read_skill(directory: &Path, name: &str, folder: &str) -> Result<FolderSkill,
              a skill's name is 1 to 64 characters of `a-z`, `0-9` and `-`, with no `-` at either \
              end and no two together"
         ));
+    }
+    if name == RESERVED_SKILL_NAME {
+        return Err(reserved_skill_message(name));
     }
     let mut paths = Vec::new();
     files_below(directory, "", &mut paths)?;

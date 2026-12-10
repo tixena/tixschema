@@ -4,7 +4,7 @@
 use crate::tests::Archive;
 use crate::{
     BillingServiceSchema, DocumentServiceSchema, approval_mcp, billing_mcp, counsel_mcp,
-    document_mcp, export_mcp, job_mcp,
+    document_mcp, export_mcp, job_mcp, lookup_mcp,
 };
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -122,6 +122,7 @@ impl Lines {
 }
 
 writes_to!(
+    lookup_mcp,
     document_mcp,
     billing_mcp,
     export_mcp,
@@ -213,6 +214,7 @@ impl Recorded {
 }
 
 streams_to!(
+    lookup_mcp,
     document_mcp,
     billing_mcp,
     export_mcp,
