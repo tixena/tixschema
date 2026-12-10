@@ -5,10 +5,10 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 /// The types of the writer: the call, the table of calls in flight, and the event stream.
-pub(super) fn types() -> TokenStream {
-    let call = call();
+pub(super) fn types(grouped: bool) -> TokenStream {
+    let call = call(grouped);
     let driven = driven();
-    let in_flight = in_flight();
+    let in_flight = in_flight(grouped);
     let event_stream = event_stream_type();
     quote! {
         /// The client has gone: a write to it failed.
@@ -144,7 +144,42 @@ pub(super) fn functions() -> TokenStream {
     }
 }
 
-fn call() -> TokenStream {
+/// The flags a call of a grouped module holds: the fields of its state, their initial values,
+/// and the methods that read and write them.
+fn call_flags(grouped: bool) -> (TokenStream, TokenStream, TokenStream) {
+    if grouped {
+        (
+            quote! {
+                announces_tools: ::core::sync::atomic::AtomicBool,
+                switched: ::core::sync::atomic::AtomicBool,
+            },
+            quote! {
+                announces_tools: ::core::sync::atomic::AtomicBool::new(false),
+                switched: ::core::sync::atomic::AtomicBool::new(false),
+            },
+            quote! {
+                impl McpCall {
+                    fn announces_tools(&self) {
+                        self.state.announces_tools.store(true, ::core::sync::atomic::Ordering::Release);
+                    }
+
+                    fn has_switched(&self) -> bool {
+                        self.state.switched.load(::core::sync::atomic::Ordering::Acquire)
+                    }
+
+                    fn switched(&self) {
+                        self.state.switched.store(true, ::core::sync::atomic::Ordering::Release);
+                    }
+                }
+            },
+        )
+    } else {
+        (TokenStream::new(), TokenStream::new(), TokenStream::new())
+    }
+}
+
+fn call(grouped: bool) -> TokenStream {
+    let (state_fields, state_init, methods) = call_flags(grouped);
     quote! {
         /// The request in flight, handed to `admit` and to the closure that builds `Ctx`, so that a
         /// handler reaches it.
@@ -162,11 +197,14 @@ fn call() -> TokenStream {
 
         #[derive(Debug)]
         struct McpCallState {
+            #state_fields
             cancelled: ::core::sync::atomic::AtomicBool,
             queued: ::std::sync::Mutex<::std::collections::VecDeque<Queued>>,
             token: ::core::option::Option<::serde_json::Value>,
             waiting: ::std::sync::Mutex<::core::option::Option<::core::task::Waker>>,
         }
+
+        #methods
 
         impl McpCall {
             fn cancel(&self) {
@@ -190,6 +228,7 @@ fn call() -> TokenStream {
             fn new(token: ::core::option::Option<::serde_json::Value>) -> Self {
                 Self {
                     state: ::std::sync::Arc::new(McpCallState {
+                        #state_init
                         cancelled: ::core::sync::atomic::AtomicBool::new(false),
                         queued: ::std::sync::Mutex::new(::std::collections::VecDeque::new()),
                         token,
@@ -262,8 +301,19 @@ fn call() -> TokenStream {
     }
 }
 
-fn in_flight() -> TokenStream {
+fn in_flight(grouped: bool) -> TokenStream {
+    let announced = grouped.then(|| {
+        quote! {
+            impl McpInFlight {
+                fn tools_announced(&self) -> bool {
+                    held(&self.calls).values().any(|call| call.state.announces_tools.load(::core::sync::atomic::Ordering::Acquire))
+                }
+            }
+        }
+    });
     quote! {
+        #announced
+
         /// The requests a stdio host has in flight, so that `notifications/cancelled` reaches the
         /// right one.
         #[derive(Clone, Debug, Default)]

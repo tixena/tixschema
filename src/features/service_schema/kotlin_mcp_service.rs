@@ -453,6 +453,10 @@ class @N@McpCall(
   @Volatile
   private var gone = false
 
+  /** Whether this request is a `subscriptions/listen` that was acknowledged `toolsListChanged`. */
+  @Volatile
+  internal var announcesTools = false
+
   internal val stopped = kotlinx.coroutines.CompletableDeferred<Unit>()
 
   /** Whether the client cancelled this request, or went away. */
@@ -544,6 +548,9 @@ class @N@McpInFlight {
     if (id != null) calls[id.toString()]?.cancel()
   }
 
+  internal val toolsAnnounced: Boolean
+    get() = calls.values.any { it.announcesTools }
+
   internal fun enter(id: JsonElement, call: @N@McpCall): () -> Unit {
     val key = id.toString()
     calls[key] = call
@@ -570,7 +577,7 @@ private fun @P@McpBodyToken(request: @N@McpHttpRequest): JsonPrimitive? =
   }"#;
 
 const SERVING: &str = r#"private sealed interface @P@McpBegun {
-  class Answered(val text: String?) : @P@McpBegun
+  class Answered(val text: String?, val switched: Boolean = false) : @P@McpBegun
   class Notified(val notice: JsonObject) : @P@McpBegun
   class Routed(val request: JsonObject) : @P@McpBegun
 }
@@ -748,6 +755,7 @@ private suspend fun @P@McpListen(
     )
   val lists = agreed.containsKey("resourcesListChanged")
   val toolsListed = agreed.containsKey("toolsListChanged")
+  call.announcesTools = toolsListed
   val watched = (agreed["resourceSubscriptions"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
   val followed = (agreed["taskIds"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
   if (!call.write(notified("notifications/subscriptions/acknowledged", mapOf("notifications" to JsonObject(agreed))))) return ended
@@ -793,7 +801,7 @@ suspend fun @P@McpServe(
   route: suspend (call: @N@McpCall, part: Int, method: String, params: JsonObject) -> JsonObject?,
 ): String? {
 @@SERVE_MADE@@  val request = when (val begun = @P@McpBegin(text, instructions, endpoint, serverName, false, host.changes != null, null@@SERVE_GROUPS@@)) {
-    is @P@McpBegun.Answered -> return begun.text
+    is @P@McpBegun.Answered -> @@SERVE_ANSWERED@@
     is @P@McpBegun.Notified -> {
       if ((begun.notice["method"] as JsonPrimitive).content == "notifications/cancelled") {
         host.inFlight.cancel(@P@McpParams(begun.notice)["requestId"])
@@ -1622,10 +1630,17 @@ const LISTED_SKILLS_TAUGHT: &str = r#"private fun @P@McpListedSkills(endpoint: @
 const LISTEN_TOOLS: &str = r#"  if (@P@McpToolsListed(endpoint) && toolsAsked?.toString() == "true") agreed["toolsListChanged"] = JsonPrimitive(true)
 "#;
 
+const SERVE_ANSWERED_GROUPED: &str = r#"{
+      if (begun.switched && !host.inFlight.toolsAnnounced) {
+        made?.write(@P@McpServeText(buildJsonObject { put("jsonrpc", "2.0"); put("method", "notifications/tools/list_changed") }))
+      }
+      return if (made?.cancelled == true) null else begun.text
+    }"#;
+
 const BEGIN_GROUPS: &str = "  val grouping = @P@McpGroups(groupsOf(request))\n  grouping.seen()\n";
 
 const GROUP_ANSWER: &str = "  val grouped = @P@McpGroupAnswer(method, @P@McpParams(request), endpoint, scopes, grouping)
-  if (grouped != null) return @P@McpBegun.Answered(@P@McpResponseText(id, grouped, serverName, named))
+  if (grouped != null) return @P@McpBegun.Answered(@P@McpResponseText(id, grouped, serverName, named), grouping.turned)
 ";
 
 const DISPATCH_PLAIN: &str = "  return { text, writer, inFlight ->
@@ -1767,6 +1782,10 @@ private class @P@McpHeld(val name: String, var description: String?, val tools: 
 
 /** The state manager of the caller of the request in flight. One that throws is one that cannot answer. */
 private class @P@McpGroups(private val state: @N@McpGroupState) {
+  /** Whether a [set] of this request succeeded. */
+  var turned = false
+    private set
+
   suspend fun enabled(): List<String>? =
     try {
       state.enabled()
@@ -1788,7 +1807,7 @@ private class @P@McpGroups(private val state: @N@McpGroupState) {
 
   suspend fun set(group: String, on: Boolean): Boolean =
     try {
-      state.set(group, on)
+      state.set(group, on).also { if (it) turned = true }
     } catch (stopped: CancellationException) {
       throw stopped
     } catch (failed: Exception) {
@@ -3369,6 +3388,10 @@ fn shaped(template: &str, grouped: bool) -> String {
         .replace(
             "@@BEGIN_PARAMETER@@",
             &pick("", ",\n  groupsOf: (JsonObject) -> @N@McpGroupState"),
+        )
+        .replace(
+            "@@SERVE_ANSWERED@@",
+            &pick("return begun.text", SERVE_ANSWERED_GROUPED),
         )
         .replace("@@BEGIN_GROUPS@@", &pick("", BEGIN_GROUPS))
         .replace("@@GROUP_ANSWER@@", &pick("", GROUP_ANSWER))

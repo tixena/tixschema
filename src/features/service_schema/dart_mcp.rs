@@ -561,7 +561,7 @@ class @N@McpCall {
   final Future<void> Function()? _comment;
   final Completer<void> _stopped = Completer<void>();
   bool _gone = false;
-
+@ANNOUNCEFIELD@
   void _cancel() {
     _gone = true;
     if (!_stopped.isCompleted) _stopped.complete();
@@ -773,7 +773,7 @@ Future<({String? text, int status})> _@P@McpListen(
       });
   final lists = agreed['resourcesListChanged'] == true;
   final tools = agreed['toolsListChanged'] == true;
-  final watched = <String>{
+@ANNOUNCELISTEN@  final watched = <String>{
     if (agreed['resourceSubscriptions'] case final List<dynamic> held) ...held.cast<String>(),
   };
   final followed = <String>{
@@ -1133,7 +1133,7 @@ Future<String?> @P@McpServe<Ctx>(
         : (id, params, info) {
             leave = host.inFlight._enter(message?['id'], call);
             return _@P@McpListen(id, params, info, endpoint, call, changes);
-          }, null@GROUPARG@);
+          }, null@GROUPARG@);@SERVENOTICE@
     return call.cancelled ? null : answered.text;
   } finally {
     leave?.call();
@@ -1619,6 +1619,11 @@ const SERVE_CONTEXT_GROUPED: &str = "  Ctx context() {
   final grouping = _@P@McpGrouping<Ctx>(host.groups, context);
 ";
 
+const SERVE_NOTICE_GROUPED: &str = "
+    if (grouping.turned && !host.inFlight._toolsAnnounced) {
+      await call._write(_@P@McpJson(<String, dynamic>{'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'}));
+    }";
+
 const HTTP_TAIL_PLAIN: &str = " [
   @N@McpChanges? changes,
 ]";
@@ -1805,7 +1810,12 @@ final class @N@McpMemoryGroupState<Ctx, Key> implements @N@McpGroupState<Ctx> {
   }
 }";
 
-const GROUP_FUNCTIONS: &str = "/// A group of the endpoint that holds a tool: what it is described with and the tools it holds.
+const GROUP_FUNCTIONS: &str = "extension _@P@McpAnnouncing on @N@McpInFlight {
+  /// Whether a `subscriptions/listen` in flight was acknowledged `toolsListChanged`.
+  bool get _toolsAnnounced => _calls.values.any((call) => call._announcesTools);
+}
+
+/// A group of the endpoint that holds a tool: what it is described with and the tools it holds.
 class _@P@McpHeldGroup {
   _@P@McpHeldGroup(this.name, this.description);
   final String name;
@@ -1816,15 +1826,20 @@ class _@P@McpHeldGroup {
 /// What the state manager answers for the caller of the request in flight: the groups that are on,
 /// or `null` where it cannot answer.
 class _@P@McpGroups {
-  const _@P@McpGroups(this.enabled, this.seen, this.switched);
+  _@P@McpGroups(this.enabled, this.seen, this.switched);
   final Future<List<String>?> Function() enabled;
   final Future<void> Function() seen;
   final Future<bool> Function(String group, bool on) switched;
+
+  /// Whether a `switched` of this request succeeded.
+  bool turned = false;
 }
 
 /// `state` asked for the caller whose context `context` builds. A state manager that throws is one
 /// that cannot answer.
-_@P@McpGroups _@P@McpGrouping<Ctx>(@N@McpGroupState<Ctx> state, Ctx Function() context) => _@P@McpGroups(
+_@P@McpGroups _@P@McpGrouping<Ctx>(@N@McpGroupState<Ctx> state, Ctx Function() context) {
+  late final _@P@McpGroups groups;
+  groups = _@P@McpGroups(
       () async {
         try {
           return await state.enabled(context());
@@ -1841,12 +1856,16 @@ _@P@McpGroups _@P@McpGrouping<Ctx>(@N@McpGroupState<Ctx> state, Ctx Function() c
       },
       (group, on) async {
         try {
-          return await state.set(context(), group, on);
+          final set = await state.set(context(), group, on);
+          if (set) groups.turned = true;
+          return set;
         } catch (_) {
           return false;
         }
       },
     );
+  return groups;
+}
 
 /// The groups of the endpoint that hold a tool, in name order: each with the one description it is
 /// given and the tools of every service, in the endpoint's order. A tool that needs a scope outside
@@ -2362,6 +2381,15 @@ fn shaped(template: &str, grouped: bool) -> String {
             ),
         )
         .replace("@SERVECONTEXT@", &pick("", SERVE_CONTEXT_GROUPED))
+        .replace("@SERVENOTICE@", &pick("", SERVE_NOTICE_GROUPED))
+        .replace(
+            "@ANNOUNCEFIELD@",
+            &pick("", "  bool _announcesTools = false;\n"),
+        )
+        .replace(
+            "@ANNOUNCELISTEN@",
+            &pick("", "  call._announcesTools = tools;\n"),
+        )
         .replace(
             "@SERVEROUTE@",
             &pick(

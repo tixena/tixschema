@@ -76,16 +76,26 @@ class Throwing implements AtlasServiceMcpGroupState<Object?> {
 ";
 
 const DRIVER: &str = "
-AtlasServiceMcpChanges atlasChangesOf(List<dynamic> script) {
-  final queue = <AtlasServiceMcpChange>[
-    for (final spec in script)
-      switch ((spec as Map<String, dynamic>)['kind']) {
-        'toolsListChanged' => const AtlasServiceMcpToolsListChanged(),
-        'resourcesListChanged' => const AtlasServiceMcpResourcesListChanged(),
-        _ => const AtlasServiceMcpKeepAlive(),
-      },
-  ];
-  return () async => queue.isEmpty ? null : queue.removeAt(0);
+AtlasServiceMcpChanges atlasChangesOf(List<dynamic> script, [Future<void> Function(String)? ask]) {
+  final queue = List<Map<String, dynamic>>.of([for (final spec in script) spec as Map<String, dynamic>]);
+  return () async {
+    while (queue.isNotEmpty) {
+      final spec = queue.removeAt(0);
+      switch (spec['kind']) {
+        case 'after':
+          return null;
+        case 'ask':
+          await ask!(spec['request'] as String);
+        case 'toolsListChanged':
+          return const AtlasServiceMcpToolsListChanged();
+        case 'resourcesListChanged':
+          return const AtlasServiceMcpResourcesListChanged();
+        default:
+          return const AtlasServiceMcpKeepAlive();
+      }
+    }
+    return null;
+  };
 }
 
 VaultServiceMcpChanges vaultChangesOf(List<dynamic> script) {
@@ -100,9 +110,15 @@ VaultServiceMcpChanges vaultChangesOf(List<dynamic> script) {
   return () async => queue.isEmpty ? null : queue.removeAt(0);
 }
 
-({List<String> written, Future<void> Function(String) write}) lines() {
+({List<String> written, Future<void> Function(String) write}) lines(bool gone) {
   final written = <String>[];
-  return (written: written, write: (message) async => written.add(message));
+  return (
+    written: written,
+    write: (message) async {
+      if (gone) throw StateError('gone');
+      written.add(message);
+    },
+  );
 }
 
 Map<String, dynamic> httpReport(int status, List<(String, String)> headers, List<int> body) => {
@@ -115,19 +131,25 @@ List<(String, String)> headersOf(Map<String, dynamic> step) =>
     [for (final pair in step['headers'] as List<dynamic>) ((pair as List<dynamic>)[0] as String, pair[1] as String)];
 
 Future<Map<String, dynamic>> stdio(Map<String, dynamic> step, Recording state) async {
-  final out = lines();
+  final out = lines(step['gone'] as bool);
   final script = step['script'] as List<dynamic>?;
   final text = step['request'] as String;
+  final asked = <String?>[];
+  final flight = AtlasServiceMcpInFlight();
+  final atlasDispatcher = createAtlasServiceMcpDispatcher<Object?>(atlas);
+  Future<void> ask(String request) async {
+    asked.add(await atlasDispatcher(request, (call) => null, out.write, flight, groups: state));
+  }
   final String? reply;
   switch (step['at']) {
     case 'atlas':
-      reply = await createAtlasServiceMcpDispatcher<Object?>(atlas)(
+      reply = await atlasDispatcher(
         text,
         (call) => null,
         out.write,
-        AtlasServiceMcpInFlight(),
+        flight,
         groups: state,
-        changes: script == null ? null : atlasChangesOf(script),
+        changes: script == null ? null : atlasChangesOf(script, ask),
       );
     case 'vault':
       reply = await createVaultServiceMcpDispatcher<Object?>(vault)(
@@ -153,7 +175,10 @@ Future<Map<String, dynamic>> stdio(Map<String, dynamic> step, Recording state) a
         route,
       );
   }
-  return {'reply': reply, 'written': out.written};
+  for (final spec in script ?? <dynamic>[]) {
+    if ((spec as Map<String, dynamic>)['kind'] == 'after') await ask(spec['request'] as String);
+  }
+  return {'reply': reply, 'written': out.written, if (asked.isNotEmpty) 'asked': asked};
 }
 
 Future<Map<String, dynamic>> http(Map<String, dynamic> step, Recording state) async {

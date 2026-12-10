@@ -28,14 +28,27 @@ const chart = { findChart: book, listCharts: book, openArchive: book };
 const vault = { findVault: book, openVault: book };
 const settings = { allowedOrigins: [] };
 
-const changesOf = (script) => {
+const changesOf = (script, ask) => {
   const queue = [...script];
-  return async () => queue.shift();
+  return async () => {
+    for (;;) {
+      const next = queue.shift();
+      if (next === undefined || next.kind === "after") return undefined;
+      if (next.kind !== "ask") return next;
+      await ask(next.request);
+    }
+  };
 };
 
-function lines() {
+function lines(gone) {
   const written = [];
-  return { written, write: async (message) => { written.push(message); } };
+  return {
+    written,
+    write: async (message) => {
+      if (gone) throw new Error("gone");
+      written.push(message);
+    },
+  };
 }
 
 function stateOf(row) {
@@ -73,18 +86,24 @@ const atlasRoute = createAtlasServiceMcpRoute(atlas);
 const chartRoute = createChartServiceMcpRoute(chart);
 
 async function stdio(step, state) {
-  const out = lines();
-  const changes = step.script === null ? undefined : changesOf(step.script);
+  const out = lines(step.gone);
+  const asked = [];
   const flight = new AtlasServiceMcpInFlight();
+  const atlasDispatcher = createAtlasServiceMcpDispatcher(atlas);
+  const ask = async (text) => {
+    asked.push((await atlasDispatcher(text, () => ({}), out.write, flight, state)) ?? null);
+  };
+  const changes = step.script === null ? undefined : changesOf(step.script, ask);
   let reply;
   if (step.at === "atlas") {
-    reply = await createAtlasServiceMcpDispatcher(atlas)(step.request, () => ({}), out.write, flight, state, changes);
+    reply = await atlasDispatcher(step.request, () => ({}), out.write, flight, state, changes);
   } else if (step.at === "vault") {
     reply = await createVaultServiceMcpDispatcher(vault)(step.request, () => ({}), out.write, new VaultServiceMcpInFlight(), changes);
   } else {
     reply = await atlasServiceMcpServe(step.request, "Workspace", undefined, workspace, () => ({}), { writer: out.write, inFlight: flight, groups: state }, route);
   }
-  return { reply: reply ?? null, written: out.written };
+  for (const spec of (step.script ?? []).filter((held) => held.kind === "after")) await ask(spec.request);
+  return { reply: reply ?? null, written: out.written, ...(asked.length > 0 ? { asked } : {}) };
 }
 
 async function http(step, state) {

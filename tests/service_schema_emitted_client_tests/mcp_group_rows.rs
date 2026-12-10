@@ -17,6 +17,7 @@ use crate::mcp_streams::through;
 use alloc::sync::Arc;
 use core::future::{Future, ready};
 use core::iter::repeat_n;
+use core::slice::from_ref;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -27,8 +28,11 @@ macro_rules! writes_to {
                 &self,
                 message: String,
             ) -> impl Future<Output = Result<(), $dispatcher::McpClientGone>> + Send {
-                self.keep(message);
-                ready(Ok(()))
+                ready(if self.keep(message) {
+                    Ok(())
+                } else {
+                    Err($dispatcher::McpClientGone::new())
+                })
             }
         }
     )*};
@@ -288,6 +292,7 @@ pub enum Via {
 #[derive(Clone)]
 pub struct Step {
     pub at: Place,
+    pub gone: bool,
     pub headers: Vec<(String, String)>,
     pub named: Option<&'static str>,
     pub request: String,
@@ -318,12 +323,25 @@ pub struct MemoryCase {
 /// Where a stdio host writes: every message kept.
 #[derive(Default)]
 pub struct Recorder {
+    gone: bool,
     written: Mutex<Vec<String>>,
 }
 
 impl Recorder {
-    pub fn keep(&self, message: String) {
+    /// A writer whose client has gone: every write fails.
+    pub fn gone() -> Self {
+        Self {
+            gone: true,
+            written: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn keep(&self, message: String) -> bool {
+        if self.gone {
+            return false;
+        }
         self.written.lock().unwrap().push(message);
+        true
     }
 
     pub fn written(&self) -> Vec<String> {
@@ -341,6 +359,7 @@ impl Step {
     fn at(at: Place, via: Via, request: &Value) -> Self {
         Self {
             at,
+            gone: false,
             headers: if via == Via::Http {
                 headers_of(request)
             } else {
@@ -352,6 +371,11 @@ impl Step {
             script: None,
             via,
         }
+    }
+
+    fn gone(mut self) -> Self {
+        self.gone = true;
+        self
     }
 
     fn http(at: Place, request: &Value) -> Self {
@@ -478,13 +502,25 @@ fn listed() -> Value {
     json!({ "kind": "resourcesListChanged" })
 }
 
+/// A request another caller of the same server makes once the listen is in flight and has
+/// written its acknowledgment.
+fn ask(request: &Value) -> Value {
+    json!({ "kind": "ask", "request": request.to_string() })
+}
+
+/// A request asked of the same server once the listen has ended and its graceful answer was
+/// returned.
+fn after(request: &Value) -> Value {
+    json!({ "kind": "after", "request": request.to_string() })
+}
+
 fn kept_alive() -> Value {
     json!({ "kind": "keepAlive" })
 }
 
 /// The rows that turn a group on and off, and call what it holds.
 fn switching_rows() -> Vec<Row> {
-    use Place::Atlas;
+    use Place::{Atlas, Vault};
     let found = json!({ "book_id": "book-1" });
     let missing = json!({ "book_id": "book-9" });
     vec![
@@ -515,6 +551,17 @@ fn switching_rows() -> Vec<Row> {
                 Step::http(Atlas, &listing(8)),
                 Step::http(Atlas, &disable(9, "maps")),
                 Step::http(Atlas, &listing(10)),
+            ],
+        ),
+        row(
+            "a group turned on twice and a group of a service that declares none",
+            vec![
+                Step::stdio(Atlas, &enable(1, "maps")),
+                Step::stdio(Atlas, &enable(2, "maps")),
+                Step::stdio(Atlas, &disable(3, "maps")),
+                Step::stdio(Atlas, &disable(4, "maps")),
+                Step::stdio(Vault, &enable(5, "maps")),
+                Step::stdio(Vault, &disable(6, "maps")),
             ],
         ),
         row(
@@ -609,6 +656,32 @@ fn listening_rows() -> Vec<Row> {
                 Step::stdio(Workspace, &discovering(5)),
                 Step::stdio(Vault, &discovering(6)),
                 Step::stdio(Vault, &discovering(7)).listening(Vec::new()),
+            ],
+        ),
+        row(
+            "a group turned on while a listen is in flight",
+            vec![
+                Step::stdio(Atlas, &listen_for(1, &json!({ "toolsListChanged": true })))
+                    .listening(vec![ask(&enable(2, "maps")), changed()]),
+                Step::stdio(
+                    Atlas,
+                    &listen_for(3, &json!({ "resourcesListChanged": true })),
+                )
+                .listening(vec![ask(&enable(4, "maps")), listed()]),
+                Step::stdio(
+                    Atlas,
+                    &listen_for(
+                        5,
+                        &json!({ "toolsListChanged": true, "resourcesListChanged": true }),
+                    ),
+                )
+                .listening(vec![ask(&disable(6, "maps")), ask(&enable(7, "exports"))]),
+                Step::stdio(Atlas, &listen_for(8, &json!({ "toolsListChanged": true })))
+                    .listening(vec![ask(&enable(9, "maps")), after(&enable(10, "maps"))]),
+                Step::stdio(Atlas, &enable(11, "maps")).gone(),
+                Step::stdio(Atlas, &disable(12, "maps")).gone(),
+                Step::stdio(Atlas, &listing(13)).gone(),
+                Step::stdio(Atlas, &groups(14)).gone(),
             ],
         ),
         row(
@@ -1064,6 +1137,7 @@ pub fn input() -> Value {
             "on": held.on,
             "steps": held.steps.iter().map(|step| json!({
                 "at": place_of(step.at),
+                "gone": step.gone,
                 "headers": pairs(&step.headers),
                 "method": "POST",
                 "named": step.named,
@@ -1284,6 +1358,9 @@ fn assert_row_valid(held: &Row, answers: &Value) {
         for text in answer["written"].as_array().into_iter().flatten() {
             assert_message_valid(&method, text.as_str().unwrap());
         }
+        for text in answer["asked"].as_array().into_iter().flatten() {
+            assert_message_valid("tools/call", text.as_str().unwrap());
+        }
     }
 }
 
@@ -1498,12 +1575,74 @@ fn assert_endpoint(report: &Value) {
     );
 }
 
+fn written_of(answer: &Value) -> Vec<Value> {
+    answer["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| serde_json::from_str(line.as_str().unwrap()).unwrap())
+        .collect()
+}
+
+/// What a stdio server writes ahead of the answer of a switch: the bare notification, unless a
+/// listen that asked for tool list changes is in flight.
+fn assert_notices(report: &Value) {
+    let bare = json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" });
+    let twice = row_named(
+        report,
+        "a group turned on twice and a group of a service that declares none",
+    );
+    for at in 0..4 {
+        assert_eq!(written_of(&twice["steps"][at]), from_ref(&bare), "{at}");
+    }
+    for at in 4..6 {
+        assert_eq!(written_of(&twice["steps"][at]), Vec::<Value>::new(), "{at}");
+    }
+    let inside = row_named(report, "a group turned on while a listen is in flight");
+    let steps = inside["steps"].as_array().unwrap();
+    let announced = written_of(&steps[0]);
+    assert_eq!(announced.len(), 2, "{announced:?}");
+    assert_eq!(
+        announced[1]["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        1_u64
+    );
+    assert_eq!(
+        message_of(&json!({ "reply": steps[0]["asked"][0] }))["result"]["structuredContent"],
+        json!({ "on": ["maps"] })
+    );
+    let listed = written_of(&steps[1]);
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert_eq!(
+        listed[0]["method"],
+        "notifications/subscriptions/acknowledged"
+    );
+    assert_eq!(listed[1], bare);
+    assert_eq!(written_of(&steps[2]).len(), 1);
+    assert_eq!(steps[2]["asked"].as_array().unwrap().len(), 2);
+    let ended = written_of(&steps[3]);
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert_eq!(
+        ended[0]["method"],
+        "notifications/subscriptions/acknowledged"
+    );
+    assert_eq!(ended[1], bare);
+    assert_eq!(steps[3]["asked"].as_array().unwrap().len(), 2);
+    for at in [4, 5] {
+        assert_eq!(steps[at]["reply"], Value::Null, "{at}");
+        assert_eq!(written_of(&steps[at]), Vec::<Value>::new(), "{at}");
+    }
+    for at in [6, 7] {
+        assert!(steps[at]["reply"].is_string(), "{at}");
+    }
+}
+
 /// Holds what a report says to what the owner wrote of the groups, so that a server that agrees
 /// with the Rust dispatcher on a wrong text still fails.
 fn assert_design(report: &Value) {
     assert_switching(report);
     assert_refusals(report);
     assert_endpoint(report);
+    assert_notices(report);
 }
 
 /// Holds the report of a language's program to what the Rust dispatchers answered and to what the

@@ -683,6 +683,7 @@ fn calling(module: &Ident) -> TokenStream {
             endpoint: &McpEndpoint,
             ctx: &Ctx,
             scopes: ::core::option::Option<&[::std::string::String]>,
+            call: &McpCall,
         ) -> ::core::result::Result<::serde_json::Value, ::serde_json::Value>
         where
             Ctx: McpGrouped + ::core::marker::Sync,
@@ -713,6 +714,7 @@ fn calling(module: &Ident) -> TokenStream {
                     ::core::option::Option::Some(failure.to_owned()),
                 ));
             }
+            call.switched();
             let now = enabled_groups(ctx).await?;
             ::core::result::Result::Ok(completed(
                 ::core::option::Option::Some(::serde_json::json!({ "on": groups_on(&held, &now) })),
@@ -727,6 +729,7 @@ fn calling(module: &Ident) -> TokenStream {
             endpoint: &McpEndpoint,
             ctx: &Ctx,
             scopes: ::core::option::Option<&[::std::string::String]>,
+            call: &McpCall,
         ) -> ::core::option::Option<::core::result::Result<::serde_json::Value, ::serde_json::Value>>
         where
             Ctx: McpGrouped + ::core::marker::Sync,
@@ -739,7 +742,7 @@ fn calling(module: &Ident) -> TokenStream {
                     "mcp_list_groups" => ::core::option::Option::Some(listed_groups(endpoint, ctx, scopes).await),
                     tool @ ("mcp_enable_group" | "mcp_disable_group") => {
                         ::core::option::Option::Some(
-                            switched_group(tool, &params["arguments"], tool == "mcp_enable_group", endpoint, ctx, scopes).await,
+                            switched_group(tool, &params["arguments"], tool == "mcp_enable_group", endpoint, ctx, scopes, call).await,
                         )
                     }
                     _ => ::core::option::Option::None,

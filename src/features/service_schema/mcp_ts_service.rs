@@ -197,6 +197,8 @@ export class __N__McpCall {
   private readonly comment: () => Promise<void>;
   private gone = false;
   private release: () => void = () => {};
+  /** Whether this request is a `subscriptions/listen` that was acknowledged `toolsListChanged`. */
+  announcesTools = false;
   /** Resolves when the client cancels this request or goes away. */
   readonly stopped: Promise<void>;
 
@@ -261,6 +263,14 @@ export class __N__McpInFlight {
   /** Marks the request `id` names as cancelled, and does nothing where none is in flight. */
   cancel(id: unknown): void {
     this.calls.get(JSON.stringify(id) ?? "")?.cancel();
+  }
+
+  /** Whether a `subscriptions/listen` in flight was acknowledged `toolsListChanged`. */
+  get toolsAnnounced(): boolean {
+    for (const call of this.calls.values()) {
+      if (call.announcesTools) return true;
+    }
+    return false;
   }
 
   /** Lists `call` under `id`; the function it answers takes it off the list. */
@@ -533,6 +543,7 @@ async function __p__McpListen(
     __p__McpText({ jsonrpc: "2.0", method, params: { ...given, _meta: { [__p__McpSubscription]: id } } });
   const lists = agreed["resourcesListChanged"] === true;
   const tools = agreed["toolsListChanged"] === true;
+  call.announcesTools = tools;
   const texts = (listed: unknown): ReadonlyArray<string> =>
     Array.isArray(listed) ? listed.filter((held: unknown): held is string => typeof held === "string") : [];
   const watched = texts(agreed["resourceSubscriptions"]);
@@ -744,7 +755,7 @@ export async function __p__McpServe<Ctx>(
       endpoint,
 @@SERVE_ROUTE@@
       listening,@@SERVE_TAIL@@
-    );
+    );@@SERVE_NOTICE@@
     return call.cancelled ? undefined : handled.text;
   } finally {
     entered.leave?.();
@@ -1851,6 +1862,11 @@ const HANDLE_PARAMETERS_GROUPED: &str = "  listening: ((id: unknown, params: Rec
   scopes: ReadonlyArray<string> | undefined,
   groups: __p__McpGroups,";
 
+const SERVE_NOTICE: &str = r#"
+    if (grouping.switched() && !host.inFlight.toolsAnnounced) {
+      await call.write(__p__McpText({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }));
+    }"#;
+
 const GROUP_SEEN: &str = "  await groups.seen();\n";
 
 const GROUP_ANSWER: &str = r#"  const grouped = await __p__McpGroupAnswer(method, params, endpoint, scopes, groups);
@@ -1988,10 +2004,13 @@ type __p__McpGroups = {
   readonly enabled: () => Promise<ReadonlyArray<string> | undefined>;
   readonly seen: () => Promise<void>;
   readonly set: (group: string, on: boolean) => Promise<boolean>;
+  /** Whether a `set` of this request succeeded. */
+  readonly switched: () => boolean;
 };
 
 /** `state` asked for the caller whose context `context` builds. A state manager that rejects is one that cannot answer. */
 function __p__McpGrouping<Ctx>(state: __N__McpGroupState<Ctx>, context: () => Ctx): __p__McpGroups {
+  let switched = false;
   return {
     enabled: async () => {
       try {
@@ -2010,11 +2029,14 @@ function __p__McpGrouping<Ctx>(state: __N__McpGroupState<Ctx>, context: () => Ct
     },
     set: async (group, on) => {
       try {
-        return (await state.set(context(), group, on)).ok;
+        const set = (await state.set(context(), group, on)).ok;
+        if (set) switched = true;
+        return set;
       } catch {
         return false;
       }
     },
+    switched: () => switched,
   };
 }
 
@@ -2459,6 +2481,7 @@ fn shaped(template: &str, grouped: bool) -> String {
         .replace("@@HOST_ARGUMENT@@", &pick("", "<Ctx>"))
         .replace("@@HOST_GROUPS@@", &pick("", GROUP_HOST))
         .replace("@@SERVE_CONTEXT@@", &pick("", SERVE_CONTEXT))
+        .replace("@@SERVE_NOTICE@@", &pick("", SERVE_NOTICE))
         .replace(
             "@@SERVE_ROUTE@@",
             &pick(SERVE_ROUTE_PLAIN, SERVE_ROUTE_GROUPED),

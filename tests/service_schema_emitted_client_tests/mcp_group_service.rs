@@ -65,6 +65,8 @@ macro_rules! driven {
     ($ctx:ty) => {
         const SETTINGS: McpHttpSettings<'static> = McpHttpSettings::new(&[], None);
 
+        /// A script entry that is a change; an `ask` entry is the request another caller of the
+        /// same server makes while the listen is in flight.
         fn change_of(spec: &Value) -> McpChange {
             match spec["kind"].as_str().unwrap() {
                 "resourcesListChanged" => McpChange::ResourcesListChanged,
@@ -117,8 +119,13 @@ macro_rules! driven {
         }
 
         pub fn driven_stdio(step: &Step, ctx: &$ctx) -> Value {
-            let lines = Recorder::default();
+            let lines = if step.gone {
+                Recorder::gone()
+            } else {
+                Recorder::default()
+            };
             let in_flight = McpInFlight::default();
+            let asked = std::sync::Mutex::new(Vec::<Option<String>>::new());
             let reply = match &step.script {
                 None => ready_output(answer(
                     &step.request,
@@ -128,8 +135,39 @@ macro_rules! driven {
                     &in_flight,
                 )),
                 Some(script) => {
-                    let mut queue: VecDeque<_> = script.iter().map(change_of).collect();
-                    let mut source = async || queue.pop_front();
+                    let mut queue: VecDeque<_> = script.iter().collect();
+                    let mut first = true;
+                    let mut source = async || {
+                        loop {
+                            let spec = queue.pop_front()?;
+                            if spec["kind"] == "after" {
+                                return None;
+                            }
+                            if spec["kind"] != "ask" {
+                                return Some(change_of(spec));
+                            }
+                            if core::mem::take(&mut first) {
+                                let mut waiting = true;
+                                core::future::poll_fn(|cx| {
+                                    if core::mem::take(&mut waiting) {
+                                        cx.waker().wake_by_ref();
+                                        return core::task::Poll::Pending;
+                                    }
+                                    core::task::Poll::Ready(())
+                                })
+                                .await;
+                            }
+                            let reply = answer(
+                                spec["request"].as_str().unwrap(),
+                                &Stand,
+                                |_call| ctx.clone(),
+                                &lines,
+                                &in_flight,
+                            )
+                            .await;
+                            asked.lock().unwrap().push(reply);
+                        }
+                    };
                     ready_output(answer_listening(
                         &step.request,
                         &Stand,
@@ -140,7 +178,22 @@ macro_rules! driven {
                     ))
                 }
             };
-            json!({ "reply": reply, "written": lines.written() })
+            for spec in step.script.iter().flatten().filter(|spec| spec["kind"] == "after") {
+                let reply = ready_output(answer(
+                    spec["request"].as_str().unwrap(),
+                    &Stand,
+                    |_call| ctx.clone(),
+                    &lines,
+                    &in_flight,
+                ));
+                asked.lock().unwrap().push(reply);
+            }
+            let mut report = json!({ "reply": reply, "written": lines.written() });
+            let asked = asked.into_inner().unwrap();
+            if !asked.is_empty() {
+                report["asked"] = json!(asked);
+            }
+            report
         }
     };
 }

@@ -79,9 +79,12 @@ class Recording(private val failsEnabled: Boolean, private val failsSet: Boolean
     }
 }
 
-class Lines {
+class Lines(private val gone: Boolean = false) {
     val written = mutableListOf<String>()
-    val write: AtlasServiceMcpWriter = { message -> written.add(message) }
+    val write: AtlasServiceMcpWriter = { message ->
+        if (gone) throw IllegalStateException("gone")
+        written.add(message)
+    }
     fun json(): JsonElement = JsonArray(written.map { JsonPrimitive(it) })
 }
 
@@ -100,10 +103,18 @@ fun vaultChange(kind: String): VaultServiceMcpChange = when (kind) {
     else -> VaultServiceMcpChange.KeepAlive
 }
 
-fun atlasChanges(script: JsonElement): AtlasServiceMcpChanges? {
+fun atlasChanges(script: JsonElement, ask: suspend (String) -> Unit = {}): AtlasServiceMcpChanges? {
     if (script !is JsonArray) return null
-    val kinds = kindsOf(script)
-    return { kinds.removeFirstOrNull()?.let { atlasChange(it) } }
+    val specs = ArrayDeque(script.map { it.jsonObject })
+    return {
+        var change: AtlasServiceMcpChange? = null
+        while (change == null && specs.isNotEmpty()) {
+            val spec = specs.removeFirst()
+            val kind = spec.getValue("kind").jsonPrimitive.content
+            if (kind == "after") specs.clear() else if (kind == "ask") ask(spec.getValue("request").jsonPrimitive.content) else change = atlasChange(kind)
+        }
+        change
+    }
 }
 
 fun vaultChanges(script: JsonElement): VaultServiceMcpChanges? {
@@ -134,11 +145,15 @@ val settings = AtlasServiceMcpHttpSettings(emptyList())
 val vaultSettings = VaultServiceMcpHttpSettings(emptyList())
 
 suspend fun stdio(step: JsonObject, state: Recording): JsonObject {
-    val out = Lines()
+    val out = Lines(step.getValue("gone").jsonPrimitive.boolean)
     val request = step.getValue("request").jsonPrimitive.content
     val script = step.getValue("script")
+    val asked = mutableListOf<String?>()
+    val flight = AtlasServiceMcpInFlight()
+    val nested = createAtlasServiceMcpDispatcher(null) { AtlasServiceMcpCaller(AtlasHandlers, state) }
+    val ask: suspend (String) -> Unit = { asked.add(nested(it, out.write, flight)) }
     val reply = when (step.getValue("at").jsonPrimitive.content) {
-        "atlas" -> createAtlasServiceMcpDispatcher(atlasChanges(script)) { AtlasServiceMcpCaller(AtlasHandlers, state) }(request, out.write, AtlasServiceMcpInFlight())
+        "atlas" -> createAtlasServiceMcpDispatcher(atlasChanges(script, ask)) { AtlasServiceMcpCaller(AtlasHandlers, state) }(request, out.write, flight)
         "vault" -> createVaultServiceMcpDispatcher(vaultChanges(script)) { VaultHandlers }(request, out.write, VaultServiceMcpInFlight())
         else -> atlasServiceMcpServe(request, "Workspace", null, workspace, AtlasServiceMcpHost(out.write, AtlasServiceMcpInFlight(), { state }, atlasChanges(script))) { _, part, method, params ->
             when (part) {
@@ -148,7 +163,16 @@ suspend fun stdio(step: JsonObject, state: Recording): JsonObject {
             }
         }
     }
-    return buildJsonObject { put("reply", nullable(reply)); put("written", out.json()) }
+    if (script is JsonArray) {
+        for (spec in script.map { it.jsonObject }) {
+            if (spec.getValue("kind").jsonPrimitive.content == "after") ask(spec.getValue("request").jsonPrimitive.content)
+        }
+    }
+    return buildJsonObject {
+        put("reply", nullable(reply))
+        put("written", out.json())
+        if (asked.isNotEmpty()) put("asked", JsonArray(asked.map { nullable(it) }))
+    }
 }
 
 suspend fun http(step: JsonObject, state: Recording): JsonObject {
@@ -316,13 +340,18 @@ fn definitions() -> Vec<String> {
 }
 
 fn module(driver: &str) -> String {
-    let literal = kotlin_text(&input().to_string());
+    let text: Vec<char> = input().to_string().chars().collect();
+    let literal = text
+        .chunks(10_000)
+        .map(|chunk| format!("\"{}\"", kotlin_text(&chunk.iter().collect::<String>())))
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut parts = vec![KOTLIN_IMPORTS.to_owned()];
     parts.extend(definitions());
     parts.push(HANDLERS.to_owned());
     parts.push(kotlin_respond("AtlasService"));
     parts.push(kotlin_respond("VaultService"));
-    parts.push(format!("const val INPUT = \"{literal}\""));
+    parts.push(format!("val INPUT = arrayOf({literal}).joinToString(\"\")"));
     parts.push(driver.to_owned());
     parts.join("\n\n")
 }

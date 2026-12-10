@@ -113,7 +113,8 @@ pub(super) fn functions(grouped: bool) -> TokenStream {
     }
 }
 
-pub(super) fn streaming() -> TokenStream {
+pub(super) fn streaming(grouped: bool) -> TokenStream {
+    let announced = grouped.then(|| quote! { if tools { call.announces_tools(); } });
     quote! {
         /// A task state as a task method and a notification write it: under the full task id, and
         /// the result of a completed task as the `CallToolResult` the starting tool would have
@@ -158,6 +159,7 @@ pub(super) fn streaming() -> TokenStream {
             call.queue(subscribed(id, "notifications/subscriptions/acknowledged", ::serde_json::json!({ "notifications": agreed })));
             let lists = agreed["resourcesListChanged"] == true;
             let tools = agreed["toolsListChanged"] == true;
+            #announced
             let watched: ::std::vec::Vec<::std::string::String> = agreed["resourceSubscriptions"]
                 .as_array()
                 .map(|uris| uris.iter().filter_map(|uri| uri.as_str().map(::std::borrow::ToOwned::to_owned)).collect())

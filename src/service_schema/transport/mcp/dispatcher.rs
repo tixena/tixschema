@@ -70,11 +70,11 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
     } else {
         refusal_type()
     };
-    let writer_types = writer::types();
+    let writer_types = writer::types(grouped);
     let writer_functions = writer::functions();
     let listen_types = listen::types();
     let listen_functions = listen::functions(grouped);
-    let listen_streaming = listen::streaming();
+    let listen_streaming = listen::streaming(grouped);
     quote! {
         #[doc = #macro_doc]
         #[macro_export]
@@ -1109,7 +1109,25 @@ fn serving(module: &Ident, grouped: bool) -> TokenStream {
 /// the scopes `admit` gave.
 fn scopes_parameter(grouped: bool) -> TokenStream {
     if grouped {
-        quote! { scopes: ::core::option::Option<&[::std::string::String]>, }
+        quote! { scopes: ::core::option::Option<&[::std::string::String]>, call: &McpCall, }
+    } else {
+        TokenStream::new()
+    }
+}
+
+/// What a stdio core of a grouped module writes ahead of the answer: the bare
+/// `notifications/tools/list_changed` of a group that was switched, unless a listen in
+/// `in_flight` announces the change itself.
+fn unannounced(grouped: bool, in_flight: &TokenStream) -> TokenStream {
+    if grouped {
+        quote! {
+            if call.has_switched() && !#in_flight.tools_announced() {
+                call.queue(Queued::Message(canonical(&::serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/tools/list_changed",
+                }))));
+            }
+        }
     } else {
         TokenStream::new()
     }
@@ -1118,7 +1136,7 @@ fn scopes_parameter(grouped: bool) -> TokenStream {
 /// The argument for `scopes_parameter`, `held` being the scopes of the request.
 fn scopes_argument(grouped: bool, held: &TokenStream) -> TokenStream {
     if grouped {
-        quote! { , #held }
+        quote! { , #held, &call }
     } else {
         TokenStream::new()
     }
@@ -1189,7 +1207,7 @@ fn routing(grouped: bool) -> TokenStream {
     };
     let by_groups = grouped.then(|| {
         quote! {
-            if let ::core::option::Option::Some(answered) = put_to_groups(request, endpoint, ctx, scopes).await {
+            if let ::core::option::Option::Some(answered) = put_to_groups(request, endpoint, ctx, scopes, call).await {
                 return ::core::option::Option::Some(answered);
             }
         }
@@ -1279,6 +1297,7 @@ fn serve_fns(grouped: bool) -> TokenStream {
     let route_type = route_type();
     let bound = grouped_bound(grouped);
     let none = scopes_argument(grouped, &quote! { ::core::option::Option::None });
+    let unannounced = unannounced(grouped, &quote! { host.in_flight() });
     let started = started_call(
         grouped,
         &quote! { server },
@@ -1361,7 +1380,12 @@ fn serve_fns(grouped: bool) -> TokenStream {
             let answered = if request["method"] == "subscriptions/listen" {
                 Driven::new(&call, host.writer(), listening(&request, &call, server.endpoint(), changes)).await
             } else {
-                Driven::new(&call, host.writer(), put_to_services(&request, server.endpoint(), &ctx #none, route)).await
+                Driven::new(&call, host.writer(), async {
+                    let answered = put_to_services(&request, server.endpoint(), &ctx #none, route).await;
+                    #unannounced
+                    answered
+                })
+                .await
             };
             finished(&request, &call, answered, server)
         }
@@ -1371,6 +1395,7 @@ fn serve_fns(grouped: bool) -> TokenStream {
 fn answer(contract: &Ident, grouped: bool) -> TokenStream {
     let bound = grouped_bound(grouped);
     let none = scopes_argument(grouped, &quote! { ::core::option::Option::None });
+    let unannounced = unannounced(grouped, &quote! { in_flight });
     let alone = put_to_alone(contract, grouped);
     let started = started_call(
         grouped,
@@ -1452,7 +1477,12 @@ fn answer(contract: &Ident, grouped: bool) -> TokenStream {
             let answered = if request["method"] == "subscriptions/listen" {
                 Driven::new(&call, writer, listening(&request, &call, &ALONE, changes)).await
             } else {
-                Driven::new(&call, writer, put_to_service(&request, svc, &ctx #none)).await
+                Driven::new(&call, writer, async {
+                    let answered = put_to_service(&request, svc, &ctx #none).await;
+                    #unannounced
+                    answered
+                })
+                .await
             };
             finished(&request, &call, answered, &alone())
         }
@@ -1466,7 +1496,7 @@ fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
     let scopes_parameter = scopes_parameter(grouped);
     let by_groups = grouped.then(|| {
         quote! {
-            if let ::core::option::Option::Some(answered) = put_to_groups(request, &ALONE, ctx, scopes).await {
+            if let ::core::option::Option::Some(answered) = put_to_groups(request, &ALONE, ctx, scopes, call).await {
                 return ::core::option::Option::Some(answered);
             }
         }
