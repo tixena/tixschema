@@ -1288,9 +1288,15 @@ fn a_notification_a_broken_text_and_an_unknown_method_are_answered_as_serve_orde
     let last = |back: usize| &replies[replies.len() - back]["reply"];
     assert!(last(4).is_null(), "a notification is answered: {}", last(4));
     let unreadable: Value = serde_json::from_str(last(3).as_str().unwrap()).unwrap();
-    assert_eq!(
-        unreadable,
-        json!({ "error": { "code": -32_600_i32, "message": "Invalid Request" }, "jsonrpc": "2.0" })
+    assert_eq!(unreadable["error"]["code"], -32_600_i32, "{unreadable:#}");
+    assert_eq!(unreadable.get("id"), None, "{unreadable:#}");
+    assert!(
+        unreadable["error"]["message"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("Invalid request: ")
+            .is_some_and(|parser| !parser.is_empty()),
+        "{unreadable:#}"
     );
     let unknown: Value = serde_json::from_str(last(2).as_str().unwrap()).unwrap();
     assert_eq!(unknown["error"]["code"], -32_601_i32, "{unknown:#}");
@@ -1356,6 +1362,10 @@ fn the_http_server_applies_the_rules_in_the_order_the_design_gives() {
             Some(-32020),
             Some(-32020)
         ]
+    );
+    assert_eq!(
+        answers[3]["body"],
+        r#"{"error":{"code":-32600,"message":"Invalid request: the body is not UTF-8 text"},"jsonrpc":"2.0"}"#
     );
     assert_eq!(
         [12, 13, 14, 15].map(code),

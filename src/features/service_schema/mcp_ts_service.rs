@@ -313,18 +313,26 @@ function __p__McpRefused(
   return __p__McpReplied(status, { id: id ?? undefined, error: { code, data, message } });
 }
 
+function __p__McpInvalid(detail: string): { ok: false; refused: __N__McpHandled } {
+  return { ok: false, refused: __p__McpRefused(null, 400, -32600, `Invalid request: ${detail}`) };
+}
+
 function __p__McpParse(
   text: string,
 ): { ok: true; message: Record<string, unknown> } | { ok: false; refused: __N__McpHandled } {
   let read: unknown;
   try {
     read = __p__McpRead(text);
-  } catch {
-    read = undefined;
+  } catch (rejected) {
+    return __p__McpInvalid(rejected instanceof Error ? rejected.message : String(rejected));
   }
   const message = __p__McpObject(read);
-  if (message === undefined) {
-    return { ok: false, refused: __p__McpRefused(null, 400, -32600, "Invalid Request") };
+  if (message === undefined) return __p__McpInvalid("not a JSON object");
+  if (message["jsonrpc"] !== "2.0") return __p__McpInvalid('`jsonrpc` is not "2.0"');
+  if (typeof message["method"] !== "string") return __p__McpInvalid("no `method`");
+  const id = message["id"];
+  if ("id" in message && typeof id !== "string" && typeof id !== "number" && typeof id !== "bigint") {
+    return __p__McpInvalid("`id` is neither a string nor a number");
   }
   return { ok: true, message: __p__McpReread(message, text) };
 }
@@ -563,7 +571,7 @@ async function __p__McpHandle(
 ): Promise<__N__McpHandled> {
   const id = message["id"];
   const method = message["method"];
-  if (typeof method !== "string") return __p__McpRefused(id, 400, -32600, "Invalid Request");
+  if (typeof method !== "string") return __p__McpRefused(null, 400, -32600, "Invalid request: no `method`");
   const params = __p__McpObject(message["params"]);
   const meta = __p__McpObject(params?.["_meta"]) ?? {};
   for (const key of [__p__McpMetaProtocol, __p__McpMetaCapabilities]) {
@@ -1532,7 +1540,7 @@ export async function __p__McpServeHttp<Ctx>(
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(request.body);
   } catch {
-    return __p__McpHttpReplied(__p__McpRefused(null, 400, -32600, "Invalid Request"));
+    return __p__McpHttpReplied(__p__McpRefused(null, 400, -32600, "Invalid request: the body is not UTF-8 text"));
   }
   const parsed = __p__McpParse(text);
   if (!parsed.ok) return __p__McpHttpReplied(parsed.refused);

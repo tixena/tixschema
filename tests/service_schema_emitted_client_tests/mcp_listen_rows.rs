@@ -73,7 +73,7 @@ fn meta() -> Value {
     })
 }
 
-fn asked(method: &str, params: &Value) -> Value {
+pub fn asked(method: &str, params: &Value) -> Value {
     let mut carried = params.clone();
     carried["_meta"] = meta();
     json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": carried })
@@ -83,7 +83,7 @@ fn listen_request(filter: &Value) -> Value {
     asked("subscriptions/listen", &json!({ "notifications": filter }))
 }
 
-fn headers_of(method: &str) -> Vec<(String, String)> {
+pub fn headers_of(method: &str) -> Vec<(String, String)> {
     vec![
         ("MCP-Protocol-Version".to_owned(), VERSION.to_owned()),
         ("Mcp-Method".to_owned(), method.to_owned()),
@@ -185,7 +185,7 @@ pub fn discover_line() -> String {
     asked("server/discover", &json!({})).to_string()
 }
 
-fn http_row(request: &str) -> ListenRow {
+pub fn http_row(request: &str) -> ListenRow {
     ListenRow {
         body: request.to_owned(),
         headers: headers_of("subscriptions/listen"),
@@ -304,7 +304,7 @@ fn workspace(request: &str, script: &[Value]) -> Value {
     json!({ "reply": reply, "written": lines.written() })
 }
 
-fn http_terms(row: &ListenRow) -> McpHttpRequest {
+pub fn http_terms(row: &ListenRow) -> McpHttpRequest {
     McpHttpRequest::new(
         row.method.to_owned(),
         row.path.to_owned(),
@@ -340,10 +340,14 @@ fn http(row: &ListenRow, script: &[Value]) -> Value {
     }))
 }
 
-fn plain_http(row: &ListenRow) -> Value {
+pub fn plain_http(row: &ListenRow) -> Value {
+    plain_http_request(&http_terms(row))
+}
+
+pub fn plain_http_request(request: &McpHttpRequest) -> Value {
     http_json(&through(|stream| {
         ready_output(mcp_library_dispatcher::answer_http(
-            &http_terms(row),
+            request,
             &SETTINGS,
             stream,
             &Stand,
@@ -356,7 +360,7 @@ fn plain_http(row: &ListenRow) -> Value {
     }))
 }
 
-fn plain_stdio(request: &str) -> Option<String> {
+pub fn plain_stdio(request: &str) -> Option<String> {
     ready_output(mcp_library_dispatcher::answer(
         request,
         &Stand,

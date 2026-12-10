@@ -843,14 +843,16 @@ Future<({String? text, int status})> _@P@McpRespond(
   final Object? parsed;
   try {
     parsed = _@P@WsReadText(text, _@P@WsHeld);
-  } catch (_) {
-    return failed(null, 400, -32600, 'Invalid Request');
+  } catch (rejected) {
+    return failed(null, 400, -32600, 'Invalid request: ${_@P@McpRejected(rejected)}');
   }
-  if (parsed is! Map<String, dynamic>) return failed(null, 400, -32600, 'Invalid Request');
+  final unread = _@P@McpNotARequest(parsed);
+  if (unread != null || parsed is! Map<String, dynamic>) {
+    return failed(null, 400, -32600, 'Invalid request: ${unread ?? 'not a JSON object'}');
+  }
   if (!parsed.containsKey('id')) return (text: null, status: 202);
   final id = parsed['id'];
-  final method = parsed['method'];
-  if (method is! String) return failed(id, 400, -32600, 'Invalid Request');
+  final method = parsed['method'] as String;
   final given = parsed['params'];
   final params = given is Map<String, dynamic> ? given : <String, dynamic>{};
   final meta = params['_meta'];
@@ -1069,6 +1071,17 @@ Future<({String? text, int status})> _@P@McpRespond(
   );
 }
 
+String _@P@McpRejected(Object rejected) => rejected is FormatException ? rejected.message : '$rejected';
+
+String? _@P@McpNotARequest(Object? parsed) {
+  if (parsed is! Map<String, dynamic>) return 'not a JSON object';
+  if (parsed['jsonrpc'] != '2.0') return '`jsonrpc` is not "2.0"';
+  if (parsed['method'] is! String) return 'no `method`';
+  if (!parsed.containsKey('id')) return null;
+  final id = parsed['id'];
+  return id is String || id is num || id is BigInt ? null : '`id` is neither a string nor a number';
+}
+
 Map<String, dynamic>? _@P@McpMessage(String text) {
   try {
     final parsed = _@P@WsReadText(text, _@P@WsHeld);
@@ -1101,7 +1114,7 @@ Future<String?> @P@McpServe<Ctx>(
   Future<@N@McpAnswer?> Function(Ctx ctx, int part, String method, Map<String, dynamic> params) route,
 ) async {
 @ENDPOINTCHECK@  final message = _@P@McpMessage(text);
-  if (message != null && !message.containsKey('id')) {
+  if (message != null && _@P@McpNotARequest(message) == null && !message.containsKey('id')) {
     if (message['method'] == 'notifications/cancelled') {
       final params = message['params'];
       host.inFlight._cancel(params is Map ? params['requestId'] : null);
@@ -1234,17 +1247,25 @@ Future<@N@McpHttpResponse?> @P@McpServeHttp<Ctx>(
   final denied = admitted.denied;
   if (denied != null) return _@P@McpDenial(denied, settings, request);
   final ctx = admitted.ctx as Ctx;
-@HTTPGROUPING@  final Object? parsed;
+@HTTPGROUPING@  final String body;
   try {
-    parsed = _@P@WsReadText(utf8.decode(request.body), _@P@WsHeld);
+    body = utf8.decode(request.body);
   } catch (_) {
-    return respond(400, error(null, -32600, 'Invalid Request'));
+    return respond(400, error(null, -32600, 'Invalid request: the body is not UTF-8 text'));
   }
-  if (parsed is! Map<String, dynamic>) return respond(400, error(null, -32600, 'Invalid Request'));
+  final Object? parsed;
+  try {
+    parsed = _@P@WsReadText(body, _@P@WsHeld);
+  } catch (rejected) {
+    return respond(400, error(null, -32600, 'Invalid request: ${_@P@McpRejected(rejected)}'));
+  }
+  final unread = _@P@McpNotARequest(parsed);
+  if (unread != null || parsed is! Map<String, dynamic>) {
+    return respond(400, error(null, -32600, 'Invalid request: ${unread ?? 'not a JSON object'}'));
+  }
   if (!parsed.containsKey('id')) return respond(202);
   final id = parsed['id'];
-  final method = parsed['method'];
-  if (method is! String) return respond(400, error(id, -32600, 'Invalid Request'));
+  final method = parsed['method'] as String;
   final given = parsed['params'];
   final params = given is Map<String, dynamic> ? given : <String, dynamic>{};
   final meta = params['_meta'];

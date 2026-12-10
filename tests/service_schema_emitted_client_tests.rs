@@ -2151,6 +2151,28 @@ use mcp_lesson_service::{LessonService, LessonServiceSchema, lesson_service_sche
 #[path = "service_schema_emitted_client_tests/mcp_listen_rows.rs"]
 mod mcp_listen_rows;
 
+/// The messages that are no request, and the Rust dispatcher's refusals of them.
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/mcp_invalid_rows.rs"]
+mod mcp_invalid_rows;
+
+/// The emitted TypeScript `mcp` server run beside the Rust dispatcher over messages that are no request.
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/run_node_mcp_invalid.rs"]
+mod run_node_mcp_invalid;
+
+/// The emitted Dart `mcp` server run beside the Rust dispatcher over messages that are no request.
+#[cfg(test)]
+#[cfg(feature = "dart")]
+#[path = "service_schema_emitted_client_tests/run_dart_mcp_invalid.rs"]
+mod run_dart_mcp_invalid;
+
+/// The emitted Kotlin `mcp` server run beside the Rust dispatcher over messages that are no request.
+#[cfg(test)]
+#[cfg(feature = "kotlin")]
+#[path = "service_schema_emitted_client_tests/run_kotlin_mcp_invalid.rs"]
+mod run_kotlin_mcp_invalid;
+
 /// The emitted TypeScript `mcp` server run beside the Rust dispatcher over `subscriptions/listen`.
 #[cfg(test)]
 #[path = "service_schema_emitted_client_tests/run_node_mcp_listen.rs"]
