@@ -2192,6 +2192,12 @@ mod mcp_group_rows;
 #[path = "service_schema_emitted_client_tests/run_node_mcp_groups.rs"]
 mod run_node_mcp_groups;
 
+/// The emitted Dart `mcp` server run beside the Rust dispatchers over groups of tools.
+#[cfg(test)]
+#[cfg(feature = "dart")]
+#[path = "service_schema_emitted_client_tests/run_dart_mcp_groups.rs"]
+mod run_dart_mcp_groups;
+
 /// The emitted Kotlin `mcp` server run beside the Rust dispatchers over groups of tools.
 #[cfg(test)]
 #[cfg(feature = "kotlin")]

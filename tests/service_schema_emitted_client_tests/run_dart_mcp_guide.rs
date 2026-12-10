@@ -82,7 +82,7 @@ void main() async {
   final http = createGuideServiceMcpHttpDispatcher<void>(
     handlers,
     const GuideServiceMcpHttpSettings(allowedOrigins: []),
-    (request, call) async => (ctx: null, denied: null, serverName: null),
+    (request, call) async => (ctx: null, denied: null, scopes: null, serverName: null),
   );
   final answers = <String, dynamic>{};
   final calls = <String, dynamic>{};

@@ -99,6 +99,9 @@ void main() async {
     prompts: <String>[],
     skills: <String>[],
     capabilities: <String>['{"resources":{},"tools":{}}'],
+    groups: <(String, String?)>[],
+    toolGroups: <String, String>{},
+    toolScopes: <String, List<String>>{},
   );
   final endpoint = DartDocumentServiceMcpEndpoint(
     {...dartDocumentServiceMcpNames, ...dartBillingServiceMcpNames},
@@ -232,7 +235,7 @@ void main() async {
   final serve = createDartDocumentServiceMcpHttpDispatcher<void>(
     documents,
     const DartDocumentServiceMcpHttpSettings(allowedOrigins: ['https://app.example.com']),
-    (request, call) async => (ctx: null, denied: null, serverName: null),
+    (request, call) async => (ctx: null, denied: null, scopes: null, serverName: null),
   );
   final answers = <String, Map<String, dynamic>>{};
   Future<void> ask(String name, DartDocumentServiceMcpHttpRequest request) async {
@@ -319,34 +322,34 @@ void main() async {
     },
   );
   const tokens = <String, String>{'read-token': 'documents:read', 'write-token': 'documents:read documents:write'};
-  const noCtx = (ctx: null, denied: null, serverName: null);
+  const noCtx = (ctx: null, denied: null, scopes: null, serverName: null);
   final admits = <String, DartDocumentServiceMcpAdmit<void>>{
     'oauth': (request, call) async {
       final needed = dartDocumentServiceMcpScopes(request.header('mcp-method') ?? '', request.mcpName);
       final token = request.bearerToken;
       if (token == null) {
-        return (ctx: null, denied: DartDocumentServiceMcpNoValidCredentials(scope: needed.isEmpty ? null : needed.join(' ')), serverName: null);
+        return (ctx: null, denied: DartDocumentServiceMcpNoValidCredentials(scope: needed.isEmpty ? null : needed.join(' ')), scopes: null, serverName: null);
       }
-      if (token == 'forbidden-token') return (ctx: null, denied: const DartDocumentServiceMcpForbidden(), serverName: null);
+      if (token == 'forbidden-token') return (ctx: null, denied: const DartDocumentServiceMcpForbidden(), scopes: null, serverName: null);
       final held = tokens[token];
-      if (held == null) return (ctx: null, denied: const DartDocumentServiceMcpNoValidCredentials(), serverName: null);
+      if (held == null) return (ctx: null, denied: const DartDocumentServiceMcpNoValidCredentials(), scopes: null, serverName: null);
       if (needed.any((scope) => !held.split(' ').contains(scope))) {
-        return (ctx: null, denied: DartDocumentServiceMcpInsufficientScope(scope: needed.join(' ')), serverName: null);
+        return (ctx: null, denied: DartDocumentServiceMcpInsufficientScope(scope: needed.join(' ')), scopes: null, serverName: null);
       }
       return noCtx;
     },
     'keys': (request, call) async {
       final key = request.header('x-api-key');
       final secret = request.header('x-api-secret');
-      if (key == null || secret == null) return (ctx: null, denied: const DartDocumentServiceMcpNoValidCredentials(), serverName: null);
+      if (key == null || secret == null) return (ctx: null, denied: const DartDocumentServiceMcpNoValidCredentials(), scopes: null, serverName: null);
       if (key == 'admin-key' && secret == 'admin-secret') return noCtx;
-      return (ctx: null, denied: const DartDocumentServiceMcpForbidden(), serverName: null);
+      return (ctx: null, denied: const DartDocumentServiceMcpForbidden(), scopes: null, serverName: null);
     },
     'organization': (request, call) async {
       final organization = request.header('x-organization');
       if (organization == null) return noCtx;
-      if (organization == 'banned') return (ctx: null, denied: const DartDocumentServiceMcpForbidden(), serverName: null);
-      return (ctx: null, denied: null, serverName: '$organization-documents');
+      if (organization == 'banned') return (ctx: null, denied: const DartDocumentServiceMcpForbidden(), scopes: null, serverName: null);
+      return (ctx: null, denied: null, scopes: null, serverName: '$organization-documents');
     },
   };
   final oauth = input['oauth'] as Map<String, dynamic>;
@@ -646,7 +649,7 @@ void main() async {
   final serve = createWriterServiceMcpHttpDispatcher<WriterServiceMcpCall>(
     handlers,
     const WriterServiceMcpHttpSettings(allowedOrigins: []),
-    (request, call) async => (ctx: call, denied: null, serverName: null),
+    (request, call) async => (ctx: call, denied: null, scopes: null, serverName: null),
   );
   final http = <Map<String, dynamic>>[];
   for (final row in (input['http'] as List).cast<Map<String, dynamic>>()) {
@@ -692,7 +695,7 @@ void main() async {
         const WriterServiceMcpHttpSettings(allowedOrigins: []),
         (request, call) async {
           taken[0] = call;
-          return (ctx: call, denied: null, serverName: null);
+          return (ctx: call, denied: null, scopes: null, serverName: null);
         },
       );
 
