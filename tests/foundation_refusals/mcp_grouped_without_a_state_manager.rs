@@ -28,7 +28,7 @@ mod document_mcp {
     document_service_mcp_dispatcher!();
 }
 
-async fn serve_it<Svc, Writer>(svc: &Svc, writer: &Writer)
+fn serve_it<Svc, Writer>(svc: &Svc, writer: &Writer)
 where
     Svc: DocumentService<()> + Sync,
     Writer: document_mcp::McpEventWriter + Sync,
@@ -39,8 +39,7 @@ where
         |_call| (),
         writer,
         &document_mcp::McpInFlight::default(),
-    )
-    .await;
+    );
 }
 
 fn main() {}
