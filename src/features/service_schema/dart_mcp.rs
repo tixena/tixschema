@@ -26,6 +26,10 @@ use crate::service_schema::parse::{
 };
 use crate::service_schema::skills::written_frontmatter;
 use crate::service_schema::support::{fault_fields_typescript_name, fault_issue_name};
+use crate::service_schema::transport::mcp::groups::{
+    DISABLE_GROUP_DESCRIPTION, ENABLE_GROUP_DESCRIPTION, LIST_GROUPS_DESCRIPTION,
+    SKILL_DESCRIPTION, skill_head,
+};
 use crate::service_schema::transport::mcp::resources::Resourced;
 use core::fmt::Write as _;
 use proc_macro2::TokenStream;
@@ -376,6 +380,9 @@ typedef @N@McpCatalog = ({
   List<String> prompts,
   List<String> skills,
   List<String> capabilities,
+  List<(String, String?)> groups,
+  Map<String, String> toolGroups,
+  Map<String, List<String>> toolScopes,
 });
 
 const @N@McpCatalog @P@McpCatalog = (
@@ -385,6 +392,9 @@ const @N@McpCatalog @P@McpCatalog = (
   prompts: <String>[@PROMPTS@],
   skills: <String>[@SKILLS@],
   capabilities: <String>[@CAPABILITIES@],
+  groups: <(String, String?)>[@GROUPS@],
+  toolGroups: <String, String>{@TOOLGROUPS@},
+  toolScopes: <String, List<String>>{@TOOLSCOPES@},
 );
 
 @SKILLFILESDECL@
@@ -512,6 +522,11 @@ class @N@McpResourcesListChanged extends @N@McpChange {
   const @N@McpResourcesListChanged();
 }
 
+/// The list of tools changed for the caller of the stream.
+class @N@McpToolsListChanged extends @N@McpChange {
+  const @N@McpToolsListChanged();
+}
+
 /// One resource changed.
 class @N@McpResourceUpdated extends @N@McpChange {
   const @N@McpResourceUpdated(this.uri);
@@ -613,17 +628,17 @@ class @N@McpInFlight {
 }
 
 /// What `@P@McpServe` writes to, and the requests it has in flight.
-class @N@McpHost {
-  const @N@McpHost({required this.writer, required this.inFlight, this.changes});
+class @N@McpHost@HOSTTYPE@ {
+  const @N@McpHost({required this.writer, required this.inFlight, @HOSTGROUPSARG@this.changes});
   final @N@McpWriter writer;
-  final @N@McpInFlight inFlight;
+  final @N@McpInFlight inFlight;@HOSTGROUPSFIELD@
 
   /// Where `subscriptions/listen` takes its changes from; `null` where the host offers none.
   final @N@McpChanges? changes;
 }
 
-/// What `admit` answers: the context the handlers run with in `ctx` and, where the caller decides it, the name the server answers as in `serverName`, with every public answer of the request made private, or why the request is refused in `denied`.
-typedef @N@McpAdmit<Ctx> = Future<({Ctx? ctx, @N@McpDenied? denied, String? serverName})> Function(
+/// What `admit` answers: the context the handlers run with in `ctx` and, where the caller decides it, the name the server answers as in `serverName`, with every public answer of the request made private, the scopes the caller holds in `scopes`, which `tools/list` is held to, with `null` where they are not known, or why the request is refused in `denied`.
+typedef @N@McpAdmit<Ctx> = Future<({Ctx? ctx, @N@McpDenied? denied, List<String>? scopes, String? serverName})> Function(
   @N@McpHttpRequest request,
   @N@McpCall call,
 );
@@ -634,6 +649,20 @@ List<String> @P@McpScopes(String method, String? name) {
   return const <String>[];
 }
 
+/// The name of the tool the JSON text describes.
+String? _@P@McpToolName(String text) {
+  final name = (jsonDecode(text) as Map<String, dynamic>)['name'];
+  return name is String ? name : null;
+}
+
+/// Whether the caller holds every scope the tool described by `text` needs of `catalog`. Where `scopes` is `null` the caller's scopes are not known, and every tool is held.
+bool _@P@McpToolHeld(@N@McpCatalog catalog, String text, List<String>? scopes) {
+  if (scopes == null) return true;
+  final name = _@P@McpToolName(text);
+  final needed = name == null ? null : catalog.toolScopes[name];
+  return needed == null || needed.every(scopes.contains);
+}
+@TOOLSLISTED@
 Object? _@P@McpSorted(Object? value) {
   if (value is Map) {
     final keys = value.keys.map((key) => '$key').toList()..sort();
@@ -716,6 +745,9 @@ Future<({String? text, int status})> _@P@McpListen(
   if (filter.containsKey('resourcesListChanged') && filter['resourcesListChanged'] is! bool) {
     return invalid('`resourcesListChanged` is not a boolean');
   }
+  if (filter.containsKey('toolsListChanged') && filter['toolsListChanged'] is! bool) {
+    return invalid('`toolsListChanged` is not a boolean');
+  }
   if (filter.containsKey('resourceSubscriptions') && !(uris is List && uris.every((uri) => uri is String))) {
     return invalid('`resourceSubscriptions` is not an array of strings');
   }
@@ -731,6 +763,7 @@ Future<({String? text, int status})> _@P@McpListen(
     if (filter['resourcesListChanged'] == true) agreed['resourcesListChanged'] = true;
     if (uris is List && uris.isNotEmpty) agreed['resourceSubscriptions'] = uris;
   }
+  if (_@P@McpToolsListed(endpoint) && filter['toolsListChanged'] == true) agreed['toolsListChanged'] = true;
   if (_@P@McpTasked(endpoint) && tasks is List && tasks.isNotEmpty) agreed['taskIds'] = tasks;
   const subscription = 'io.modelcontextprotocol/subscriptionId';
   String notified(String method, Map<String, dynamic> given) => _@P@McpJson(<String, dynamic>{
@@ -739,6 +772,7 @@ Future<({String? text, int status})> _@P@McpListen(
         'params': <String, dynamic>{...given, '_meta': <String, dynamic>{subscription: id}},
       });
   final lists = agreed['resourcesListChanged'] == true;
+  final tools = agreed['toolsListChanged'] == true;
   final watched = <String>{
     if (agreed['resourceSubscriptions'] case final List<dynamic> held) ...held.cast<String>(),
   };
@@ -766,6 +800,8 @@ Future<({String? text, int status})> _@P@McpListen(
     final written = switch (change) {
       @N@McpResourcesListChanged() when lists =>
         await call._write(notified('notifications/resources/list_changed', const <String, dynamic>{})),
+      @N@McpToolsListChanged() when tools =>
+        await call._write(notified('notifications/tools/list_changed', const <String, dynamic>{})),
       @N@McpResourceUpdated(:final uri) when watched.contains(uri) =>
         await call._write(notified('notifications/resources/updated', <String, dynamic>{'uri': uri})),
       @N@McpTaskMoved(:final taskId, :final state) when followed.contains(taskId) =>
@@ -792,6 +828,7 @@ Future<({String? text, int status})> _@P@McpRespond(
   @N@McpEndpoint endpoint,
   Future<@N@McpAnswer?> Function(int part, String method, Map<String, dynamic> params) route,
   Future<({String? text, int status})> Function(Object? id, Map<String, dynamic> params, String info)? listening,
+  List<String>? scopes@GROUPSPARAM@,
 ) async {
   ({String? text, int status}) failed(Object? id, int status, int code, String message,
           [Object? data]) =>
@@ -827,7 +864,7 @@ Future<({String? text, int status})> _@P@McpRespond(
     return failed(id, 400, -32022, 'Unsupported protocol version',
         <String, dynamic>{'requested': version, 'supported': <String>['2026-07-28']});
   }
-  final info = _@P@McpObject(<String, String>{
+@SEEN@  final info = _@P@McpObject(<String, String>{
     'io.modelcontextprotocol/serverInfo':
         _@P@McpJson(<String, dynamic>{'name': serverName, 'version': serverVersion}),
   });
@@ -843,12 +880,12 @@ Future<({String? text, int status})> _@P@McpRespond(
         _@P@McpMerge(capabilities, jsonDecode(written) as Map<String, dynamic>);
       }
     }
-    final resources = capabilities['resources'];
+@CAPTAUGHT@    final resources = capabilities['resources'];
     if (listening != null && resources is Map<String, dynamic>) {
       resources['listChanged'] = true;
       resources['subscribe'] = true;
     }
-    return answered(_@P@McpObject(<String, String>{
+@CAPLISTENED@    return answered(_@P@McpObject(<String, String>{
       '_meta': info,
       'cacheScope': callerNamed ? '"private"' : '"public"',
       'capabilities': _@P@McpJson(capabilities),
@@ -859,7 +896,7 @@ Future<({String? text, int status})> _@P@McpRespond(
     }));
   }
 
-  final catalogs = endpoint.catalogs;
+@GROUPANSWER@  final catalogs = endpoint.catalogs;
   final String? field;
   final List<String> listed;
   var scope = callerNamed ? 'private' : 'public';
@@ -867,7 +904,12 @@ Future<({String? text, int status})> _@P@McpRespond(
   switch (method) {
     case 'tools/list':
       field = 'tools';
-      listed = [for (final catalog in catalogs) ...catalog.tools];
+      listed = [
+        for (final catalog in catalogs)
+          for (final tool in catalog.tools)
+            if (_@P@McpToolHeld(catalog, tool, scopes)) tool,
+      ];
+      if (scopes != null) scope = 'private';
     case 'resources/templates/list':
       field = 'resourceTemplates';
       listed = [for (final catalog in catalogs) ...catalog.resourceTemplates];
@@ -876,7 +918,7 @@ Future<({String? text, int status})> _@P@McpRespond(
       listed = [for (final catalog in catalogs) ...catalog.prompts];
     case 'skills/list':
       field = 'skills';
-      listed = [for (final catalog in catalogs) ...catalog.skills];
+      listed = [@SKILLENTRY@for (final catalog in catalogs) ...catalog.skills];
       if (listed.any((text) => (jsonDecode(text) as Map<String, dynamic>)['resources'] == 'dynamic')) {
         scope = 'private';
         ttl = 0;
@@ -1055,10 +1097,10 @@ Future<String?> @P@McpServe<Ctx>(
   String? instructions,
   @N@McpEndpoint endpoint,
   Ctx Function(@N@McpCall call) ctx,
-  @N@McpHost host,
+  @N@McpHost@HOSTTYPE@ host,
   Future<@N@McpAnswer?> Function(Ctx ctx, int part, String method, Map<String, dynamic> params) route,
 ) async {
-  final message = _@P@McpMessage(text);
+@ENDPOINTCHECK@  final message = _@P@McpMessage(text);
   if (message != null && !message.containsKey('id')) {
     if (message['method'] == 'notifications/cancelled') {
       final params = message['params'];
@@ -1071,21 +1113,14 @@ Future<String?> @P@McpServe<Ctx>(
   Ctx? built;
   var building = true;
   final changes = host.changes;
-  try {
+@SERVECONTEXT@  try {
     final answered = await _@P@McpRespond(text, serverName, false, @P@McpServerVersion, instructions, endpoint,
-        (part, method, params) {
-      if (building) {
-        building = false;
-        leave = host.inFlight._enter(message?['id'], call);
-        built = ctx(call);
-      }
-      return route(built as Ctx, part, method, params);
-    }, changes == null
+        @SERVEROUTE@, changes == null
         ? null
         : (id, params, info) {
             leave = host.inFlight._enter(message?['id'], call);
             return _@P@McpListen(id, params, info, endpoint, call, changes);
-          });
+          }, null@GROUPARG@);
     return call.cancelled ? null : answered.text;
   } finally {
     leave?.call();
@@ -1163,10 +1198,8 @@ Future<@N@McpHttpResponse?> @P@McpServeHttp<Ctx>(
   String? instructions,
   @N@McpEndpoint endpoint,
   @N@McpAdmit<Ctx> admit,
-  Future<@N@McpAnswer?> Function(Ctx ctx, int part, String method, Map<String, dynamic> params) route, [
-  @N@McpChanges? changes,
-]) async {
-  @N@McpHttpResponse respond(int status, [String? body]) => _@P@McpReplied(status, body: body);
+  Future<@N@McpAnswer?> Function(Ctx ctx, int part, String method, Map<String, dynamic> params) route,@HTTPTAIL@) async {
+@ENDPOINTCHECK@  @N@McpHttpResponse respond(int status, [String? body]) => _@P@McpReplied(status, body: body);
   String? header(String name) => request.header(name);
 
   String error(Object? id, int code, String message) => _@P@McpJson(<String, dynamic>{
@@ -1201,7 +1234,7 @@ Future<@N@McpHttpResponse?> @P@McpServeHttp<Ctx>(
   final denied = admitted.denied;
   if (denied != null) return _@P@McpDenial(denied, settings, request);
   final ctx = admitted.ctx as Ctx;
-  final Object? parsed;
+@HTTPGROUPING@  final Object? parsed;
   try {
     parsed = _@P@WsReadText(utf8.decode(request.body), _@P@WsHeld);
   } catch (_) {
@@ -1264,7 +1297,7 @@ Future<@N@McpHttpResponse?> @P@McpServeHttp<Ctx>(
           routed = true;
           await begin();
           return _@P@McpListen(id, params, info, endpoint, call, changes);
-        });
+        }, admitted.scopes@GROUPARG@);
   if (!routed) return respond(answered.status, answered.text);
   final written = call.cancelled ? null : answered.text;
   if (!streams) return written == null ? respond(202) : respond(answered.status, written);
@@ -1474,6 +1507,591 @@ Future<@N@McpHttpResponse?> Function(@N@McpHttpRequest, @N@McpHttpStream) create
         (ctx, part, method, params) => route(ctx, method, params),
         changes,
       );
+}";
+
+const SERVER_ALONE_GROUPED: &str = "const _@P@McpAlone = @N@McpEndpoint({...@P@McpNames}, [@P@McpCatalog]);
+
+/// Answers the requests of this service alone, one text in and one out. Usable as is for stdio.
+/// `ctx` builds the handlers' context from the request in flight, `writer` takes what the request
+/// writes beyond its answer, and `inFlight` lists the requests `notifications/cancelled` can reach.
+/// `groups` keeps the groups that are on for each caller.
+Future<String?> Function(
+  String text,
+  Ctx Function(@N@McpCall call) ctx,
+  @N@McpWriter writer,
+  @N@McpInFlight inFlight, {
+  required @N@McpGroupState<Ctx> groups,
+  @N@McpChanges? changes,
+}) create@N@McpDispatcher<Ctx>(
+  @N@Handlers<Ctx> handlers, [
+  void Function(@N@FaultFields fault)? onFault,
+]) {
+  final route = create@N@McpRoute(handlers, onFault);
+  return (text, ctx, writer, inFlight, {required groups, changes}) => @P@McpServe<Ctx>(
+        text,
+        @P@McpServerName,
+        @P@McpInstructions,
+        _@P@McpAlone,
+        ctx,
+        @N@McpHost<Ctx>(writer: writer, inFlight: inFlight, groups: groups, changes: changes),
+        (built, part, method, params) => route(built, method, params),
+      );
+}
+
+/// Answers the HTTP requests of this service alone. `admit` answers the `Ctx` of a request, or why
+/// it is refused. An event-stream answer is written to the stream it is handed and answers `null`.
+Future<@N@McpHttpResponse?> Function(@N@McpHttpRequest, @N@McpHttpStream) create@N@McpHttpDispatcher<Ctx>(
+  @N@Handlers<Ctx> handlers,
+  @N@McpHttpSettings settings,
+  @N@McpAdmit<Ctx> admit, {
+  required @N@McpGroupState<Ctx> groups,
+  @N@McpChanges? changes,
+  void Function(@N@FaultFields fault)? onFault,
+}) {
+  final route = create@N@McpRoute(handlers, onFault);
+  return (request, stream) => @P@McpServeHttp<Ctx>(
+        request,
+        settings,
+        stream,
+        @P@McpServerName,
+        @P@McpInstructions,
+        _@P@McpAlone,
+        admit,
+        (ctx, part, method, params) => route(ctx, method, params),
+        groups: groups,
+        changes: changes,
+      );
+}";
+
+const GROUPS_NONE: &str = "
+/// A service with no group never changes the list of its tools.
+bool _@P@McpToolsListed(@N@McpEndpoint endpoint) => false;
+
+/// Refuses an endpoint that holds a service that declares a group, which this server cannot keep.
+void _@P@McpGroupsNone(@N@McpEndpoint endpoint) {
+  for (final catalog in endpoint.catalogs) {
+    if (catalog.groups.isNotEmpty) {
+      throw StateError('this endpoint serves no groups, and a service declares the group `${catalog.groups.first.$1}`');
+    }
+  }
+}
+";
+
+const SERVE_ROUTE_PLAIN: &str = "(part, method, params) {
+      if (building) {
+        building = false;
+        leave = host.inFlight._enter(message?['id'], call);
+        built = ctx(call);
+      }
+      return route(built as Ctx, part, method, params);
+    }";
+
+const SERVE_CONTEXT_GROUPED: &str = "  Ctx context() {
+    if (building) {
+      building = false;
+      leave = host.inFlight._enter(message?['id'], call);
+      built = ctx(call);
+    }
+    return built as Ctx;
+  }
+
+  final grouping = _@P@McpGrouping<Ctx>(host.groups, context);
+";
+
+const HTTP_TAIL_PLAIN: &str = " [
+  @N@McpChanges? changes,
+]";
+
+const HTTP_TAIL_GROUPED: &str = " {
+  required @N@McpGroupState<Ctx> groups,
+  @N@McpChanges? changes,
+}";
+
+const CAPABILITIES_TAUGHT: &str = "    final taught = _@P@McpToolsListed(endpoint);
+    if (taught) {
+      capabilities.putIfAbsent('resources', () => <String, dynamic>{});
+      final extensions = capabilities['extensions'];
+      final held = extensions is Map<String, dynamic> ? extensions : <String, dynamic>{};
+      held.putIfAbsent('io.modelcontextprotocol/skills', () => <String, dynamic>{});
+      capabilities['extensions'] = held;
+    }
+";
+
+const CAPABILITIES_LISTENED: &str = "    final tools = capabilities['tools'];
+    if (listening != null && taught && tools is Map<String, dynamic>) tools['listChanged'] = true;
+";
+
+const GROUP_ANSWER: &str = "  if (method == 'tools/list') {
+    final items = await _@P@McpGroupList(endpoint, scopes, groups);
+    if (items == null) {
+      return (
+        text: _@P@McpJson(<String, dynamic>{'error': _@P@McpGroupsUnread.error, 'id': id, 'jsonrpc': '2.0'}),
+        status: 200,
+      );
+    }
+    return answered(_@P@McpObject(<String, String>{
+      '_meta': info,
+      'cacheScope': '\"private\"',
+      'resultType': '\"complete\"',
+      'tools': '[${items.join(',')}]',
+      'ttlMs': '0',
+    }));
+  }
+  final grouped = await _@P@McpGroupAnswer(method, params, endpoint, scopes, groups);
+  if (grouped != null) {
+    final error = grouped.error;
+    if (error != null) {
+      return (text: _@P@McpJson(<String, dynamic>{'error': error, 'id': id, 'jsonrpc': '2.0'}), status: 200);
+    }
+    final members = Map<String, dynamic>.of(grouped.result as Map<String, dynamic>);
+    members['_meta'] = jsonDecode(info);
+    if (callerNamed && members['cacheScope'] == 'public') members['cacheScope'] = 'private';
+    return answered(_@P@McpJson(members));
+  }
+
+";
+
+const GROUP_TYPES: &str = "/// Keeps, for each caller, the groups that are on. A state manager that cannot answer answers `null`
+/// from `enabled` and `false` from `set`.
+abstract interface class @N@McpGroupState<Ctx> {
+  /// The groups that are on for the caller of this request, or `null` where they cannot be read.
+  Future<List<String>?> enabled(Ctx ctx);
+
+  /// The caller of this request made a request.
+  Future<void> seen(Ctx ctx);
+
+  /// Turns one group on (`true`) or off (`false`) for the caller of this request: `false` where it
+  /// cannot be written.
+  Future<bool> set(Ctx ctx, String group, bool on);
+}
+
+/// `left` before `right` as UTF-8 orders them, which is the order of their code points.
+int _@P@McpByBytes(String left, String right) {
+  final first = left.runes.toList();
+  final second = right.runes.toList();
+  for (var at = 0; at < first.length && at < second.length; at += 1) {
+    final difference = first[at] - second[at];
+    if (difference != 0) return difference;
+  }
+  return first.length - second.length;
+}
+
+/// The groups of one caller, and the time of the caller's last request.
+class _@P@McpMemoryCaller {
+  _@P@McpMemoryCaller(this.groups, this.seenAt);
+  final Set<String> groups;
+  int seenAt;
+}
+
+int Function() _@P@McpStopwatch() {
+  final watch = Stopwatch()..start();
+  return () => watch.elapsedMilliseconds;
+}
+
+/// A state manager that keeps the groups of each caller in the memory of this process. The groups
+/// of a caller expire `expiryMinutes` after the caller's last request: `seen` renews the time, and
+/// `enabled` and `set` do not. `read` answers the key of the caller from the request context, which
+/// is compared by `==` and `hashCode`, and `clock` answers milliseconds that never go back. `changes`
+/// answers the source of changes of the caller of a context, which yields `@N@McpToolsListChanged`
+/// once for each time a group of that caller is turned on or off before it is asked again; an expiry
+/// is not announced.
+final class @N@McpMemoryGroupState<Ctx, Key> implements @N@McpGroupState<Ctx> {
+  @N@McpMemoryGroupState(int expiryMinutes, Key Function(Ctx ctx) read, {int Function()? clock})
+      : _expiry = expiryMinutes * 60000,
+        _read = read,
+        _clock = clock ?? _@P@McpStopwatch();
+
+  final int _expiry;
+  final Key Function(Ctx ctx) _read;
+  final int Function() _clock;
+  final Map<Key, _@P@McpMemoryCaller> _callers = <Key, _@P@McpMemoryCaller>{};
+  final Map<Key, int> _changed = <Key, int>{};
+  final Map<Key, Set<Completer<void>>> _waiting = <Key, Set<Completer<void>>>{};
+  int _ticks = 0;
+
+  _@P@McpMemoryCaller? _live(Key key, int now) {
+    final held = _callers[key];
+    if (held != null && (now > held.seenAt ? now - held.seenAt : 0) >= _expiry) {
+      _callers.remove(key);
+      return null;
+    }
+    return held;
+  }
+
+  void _announce(Key key) {
+    _ticks += 1;
+    _changed[key] = _ticks;
+    final sources = _waiting.remove(key);
+    if (sources == null) return;
+    for (final wake in sources) {
+      wake.complete();
+    }
+  }
+
+  @override
+  Future<List<String>?> enabled(Ctx ctx) async {
+    final held = _live(_read(ctx), _clock());
+    return held == null ? <String>[] : (held.groups.toList()..sort(_@P@McpByBytes));
+  }
+
+  @override
+  Future<void> seen(Ctx ctx) async {
+    final now = _clock();
+    final held = _live(_read(ctx), now);
+    if (held != null) held.seenAt = now;
+  }
+
+  @override
+  Future<bool> set(Ctx ctx, String group, bool on) async {
+    final key = _read(ctx);
+    final now = _clock();
+    final held = _live(key, now);
+    if ((held?.groups.contains(group) ?? false) == on) return true;
+    _announce(key);
+    if (on) {
+      if (held == null) {
+        _callers[key] = _@P@McpMemoryCaller(<String>{group}, now);
+      } else {
+        held.groups.add(group);
+      }
+    } else if (held != null) {
+      held.groups.remove(group);
+      if (held.groups.isEmpty) _callers.remove(key);
+    }
+    return true;
+  }
+
+  /// The changes of the groups of the caller of `ctx`, for a `subscriptions/listen` of that caller.
+  @N@McpChanges changes(Ctx ctx) {
+    final key = _read(ctx);
+    var heard = _ticks;
+    Completer<void>? waiter;
+    return () async {
+      while (true) {
+        final last = _changed[key] ?? 0;
+        if (last > heard) {
+          heard = last;
+          return const @N@McpToolsListChanged();
+        }
+        final sources = _waiting.putIfAbsent(key, () => <Completer<void>>{});
+        if (waiter != null) sources.remove(waiter);
+        final next = Completer<void>();
+        waiter = next;
+        sources.add(next);
+        await next.future;
+      }
+    };
+  }
+}";
+
+const GROUP_FUNCTIONS: &str = "/// A group of the endpoint that holds a tool: what it is described with and the tools it holds.
+class _@P@McpHeldGroup {
+  _@P@McpHeldGroup(this.name, this.description);
+  final String name;
+  String? description;
+  final List<String> tools = <String>[];
+}
+
+/// What the state manager answers for the caller of the request in flight: the groups that are on,
+/// or `null` where it cannot answer.
+class _@P@McpGroups {
+  const _@P@McpGroups(this.enabled, this.seen, this.switched);
+  final Future<List<String>?> Function() enabled;
+  final Future<void> Function() seen;
+  final Future<bool> Function(String group, bool on) switched;
+}
+
+/// `state` asked for the caller whose context `context` builds. A state manager that throws is one
+/// that cannot answer.
+_@P@McpGroups _@P@McpGrouping<Ctx>(@N@McpGroupState<Ctx> state, Ctx Function() context) => _@P@McpGroups(
+      () async {
+        try {
+          return await state.enabled(context());
+        } catch (_) {
+          return null;
+        }
+      },
+      () async {
+        try {
+          await state.seen(context());
+        } catch (_) {
+          return;
+        }
+      },
+      (group, on) async {
+        try {
+          return await state.set(context(), group, on);
+        } catch (_) {
+          return false;
+        }
+      },
+    );
+
+/// The groups of the endpoint that hold a tool, in name order: each with the one description it is
+/// given and the tools of every service, in the endpoint's order. A tool that needs a scope outside
+/// `scopes` is left out, and so is a group left with none.
+List<_@P@McpHeldGroup> _@P@McpHeldGroups(@N@McpEndpoint endpoint, List<String>? scopes) {
+  final held = <String, _@P@McpHeldGroup>{};
+  for (final catalog in endpoint.catalogs) {
+    for (final (name, description) in catalog.groups) {
+      final entry = held[name];
+      if (entry == null) {
+        held[name] = _@P@McpHeldGroup(name, description);
+      } else {
+        entry.description ??= description;
+      }
+    }
+    for (final text in catalog.tools) {
+      final tool = _@P@McpToolName(text);
+      final group = tool == null ? null : catalog.toolGroups[tool];
+      if (tool != null && group != null && _@P@McpToolHeld(catalog, text, scopes)) held[group]?.tools.add(tool);
+    }
+  }
+  return held.values.where((group) => group.tools.isNotEmpty).toList()
+    ..sort((left, right) => _@P@McpByBytes(left.name, right.name));
+}
+
+/// Whether the endpoint lists the tools of groups, so that its list of tools can change.
+bool _@P@McpToolsListed(@N@McpEndpoint endpoint) => _@P@McpHeldGroups(endpoint, null).isNotEmpty;
+
+/// Refuses an endpoint that names a group no service describes, or that two services describe with
+/// different texts.
+void _@P@McpGroupsJoined(@N@McpEndpoint endpoint) {
+  final described = <String, String>{};
+  final named = <String>{};
+  for (final catalog in endpoint.catalogs) {
+    for (final (name, description) in catalog.groups) {
+      named.add(name);
+      if (description == null) continue;
+      final earlier = described[name];
+      if (earlier != null && earlier != description) {
+        throw StateError('two services describe the group `$name` differently');
+      }
+      described[name] = description;
+    }
+  }
+  for (final name in named) {
+    if (!described.containsKey(name)) throw StateError('no service describes the group `$name`');
+  }
+}
+
+/// The three tools that turn a group on and off, for the groups in `held`.
+List<Map<String, dynamic>> _@P@McpGroupTools(List<_@P@McpHeldGroup> held) {
+  final chosen = <String, dynamic>{
+    'additionalProperties': false,
+    'properties': <String, dynamic>{
+      'group': <String, dynamic>{'enum': <String>[for (final group in held) group.name], 'type': 'string'},
+    },
+    'required': <String>['group'],
+    'type': 'object',
+  };
+  return <Map<String, dynamic>>[
+    <String, dynamic>{
+      'annotations': <String, dynamic>{'readOnlyHint': true},
+      'description': @LISTDESC@,
+      'inputSchema': <String, dynamic>{
+        'additionalProperties': false,
+        'properties': <String, dynamic>{},
+        'required': <String>[],
+        'type': 'object',
+      },
+      'name': 'mcp_list_groups',
+      'title': 'Mcp List Groups',
+    },
+    <String, dynamic>{
+      'description': @ENABLEDESC@,
+      'inputSchema': chosen,
+      'name': 'mcp_enable_group',
+      'title': 'Mcp Enable Group',
+    },
+    <String, dynamic>{
+      'description': @DISABLEDESC@,
+      'inputSchema': chosen,
+      'name': 'mcp_disable_group',
+      'title': 'Mcp Disable Group',
+    },
+  ];
+}
+
+const @N@McpAnswer _@P@McpGroupsUnread = (
+  result: null,
+  error: <String, dynamic>{'code': -32603, 'message': 'The groups that are on could not be read.'},
+);
+
+/// The result of a tool call that answered `structured`.
+@N@McpAnswer _@P@McpGroupResult(Object? structured) => (
+      result: <String, dynamic>{
+        'content': <Object>[<String, dynamic>{'text': _@P@McpJson(structured), 'type': 'text'}],
+        'isError': false,
+        'resultType': 'complete',
+        'structuredContent': structured,
+      },
+      error: null,
+    );
+
+/// The result of a tool call that failed with `text`.
+@N@McpAnswer _@P@McpGroupFailure(String text) => (
+      result: <String, dynamic>{
+        'content': <Object>[<String, dynamic>{'text': text, 'type': 'text'}],
+        'isError': true,
+        'resultType': 'complete',
+      },
+      error: null,
+    );
+
+/// The tools of the caller: the three tools, then each tool whose group is not off for the caller,
+/// in the endpoint's order, as JSON text. `null` where the groups that are on cannot be read.
+Future<List<String>?> _@P@McpGroupList(@N@McpEndpoint endpoint, List<String>? scopes, _@P@McpGroups groups) async {
+  final on = await groups.enabled();
+  if (on == null) return null;
+  final held = _@P@McpHeldGroups(endpoint, scopes);
+  final items = <String>[
+    if (held.isNotEmpty) for (final tool in _@P@McpGroupTools(held)) _@P@McpJson(tool),
+  ];
+  for (final catalog in endpoint.catalogs) {
+    for (final text in catalog.tools) {
+      final tool = _@P@McpToolName(text);
+      final group = tool == null ? null : catalog.toolGroups[tool];
+      if (_@P@McpToolHeld(catalog, text, scopes) && (group == null || on.contains(group))) items.add(text);
+    }
+  }
+  return items;
+}
+
+/// `mcp_list_groups`: each group, what it holds, its tools and whether it is on.
+Future<@N@McpAnswer> _@P@McpGroupListed(
+  @N@McpEndpoint endpoint,
+  List<String>? scopes,
+  _@P@McpGroups groups,
+) async {
+  final on = await groups.enabled();
+  if (on == null) return _@P@McpGroupsUnread;
+  return _@P@McpGroupResult(<String, dynamic>{
+    'groups': <Map<String, dynamic>>[
+      for (final group in _@P@McpHeldGroups(endpoint, scopes))
+        <String, dynamic>{
+          if (group.description != null) 'description': group.description,
+          'name': group.name,
+          'on': on.contains(group.name),
+          'tools': group.tools,
+        },
+    ],
+  });
+}
+
+/// `mcp_enable_group` (`on`) or `mcp_disable_group`: the groups that are on afterwards.
+Future<@N@McpAnswer> _@P@McpGroupSwitched(
+  String tool,
+  Object? given,
+  bool on,
+  @N@McpEndpoint endpoint,
+  List<String>? scopes,
+  _@P@McpGroups groups,
+) async {
+  final held = _@P@McpHeldGroups(endpoint, scopes);
+  final named = given is Map ? given['group'] : null;
+  final group = named is String && held.any((candidate) => candidate.name == named) ? named : null;
+  if (group == null) {
+    final fault = @N@FaultFields(
+      issues: <@ISSUE@>[@ISSUE@(detail: 'not the name of a group of this server', field: 'group')],
+      kind: @N@FaultKind.failedValidation,
+      operation: tool,
+    );
+    return _@P@McpGroupFailure(_@P@McpJson(<String, dynamic>{'fault': fault.toJson(), 'isServiceFault': true}));
+  }
+  if (!await groups.switched(group, on)) {
+    return _@P@McpGroupFailure(on ? 'The group could not be turned on.' : 'The group could not be turned off.');
+  }
+  final now = await groups.enabled();
+  if (now == null) return _@P@McpGroupsUnread;
+  return _@P@McpGroupResult(<String, dynamic>{
+    'on': <String>[for (final candidate in held) if (now.contains(candidate.name)) candidate.name],
+  });
+}
+
+/// The entry of `skills/list` for the skill that teaches the groups.
+Map<String, dynamic> _@P@McpGroupSkillEntry() => <String, dynamic>{
+      'frontmatter': <String, dynamic>{'description': @SKILLDESC@, 'name': 'mcp-tool-groups'},
+      'resources': 'dynamic',
+      'uri': 'skill://mcp-tool-groups/SKILL.md',
+    };
+
+/// A cell of the skill's table on one line, with each `|` escaped.
+String _@P@McpGroupCell(String text) =>
+    text.replaceAll('\\r\\n', ' ').replaceAll('\\n', ' ').replaceAll('\\r', ' ').replaceAll('|', r'\\|');
+
+/// The text of the skill for the caller whose groups are `held`.
+String _@P@McpGroupSkillText(List<_@P@McpHeldGroup> held) {
+  final text = StringBuffer(@SKILLHEAD@);
+  for (final group in held) {
+    final tools = group.tools.map((tool) => '`$tool`').join(', ');
+    text.write('| `${group.name}` | ${_@P@McpGroupCell(group.description ?? '')} | $tools |\\n');
+  }
+  return '$text';
+}
+
+/// What `skills/get` and `resources/read` answer for the skill of the groups, `null` for any other
+/// request.
+@N@McpAnswer? _@P@McpGroupSkill(
+  String method,
+  Map<String, dynamic> params,
+  @N@McpEndpoint endpoint,
+  List<String>? scopes,
+) {
+  if (method == 'skills/get') {
+    final name = params['name'] is String
+        ? params['name'] as String
+        : params['uri'] is String
+            ? params['uri'] as String
+            : null;
+    if (name != 'mcp-tool-groups' && name != 'skill://mcp-tool-groups/SKILL.md') return null;
+    if (!_@P@McpToolsListed(endpoint)) return null;
+    return (
+      result: <String, dynamic>{
+        'cacheScope': 'private',
+        'resultType': 'complete',
+        'skill': _@P@McpGroupSkillEntry(),
+        'ttlMs': 0,
+      },
+      error: null,
+    );
+  }
+  if (params['uri'] != 'skill://mcp-tool-groups/SKILL.md' || !_@P@McpToolsListed(endpoint)) return null;
+  return (
+    result: <String, dynamic>{
+      'cacheScope': 'private',
+      'contents': <Object>[
+        <String, dynamic>{
+          'mimeType': 'text/markdown',
+          'text': _@P@McpGroupSkillText(_@P@McpHeldGroups(endpoint, scopes)),
+          'uri': 'skill://mcp-tool-groups/SKILL.md',
+        },
+      ],
+      'resultType': 'complete',
+      'ttlMs': 0,
+    },
+    error: null,
+  );
+}
+
+/// What the groups answer: the three tools and the skill. `null` for any other request.
+Future<@N@McpAnswer?> _@P@McpGroupAnswer(
+  String method,
+  Map<String, dynamic> params,
+  @N@McpEndpoint endpoint,
+  List<String>? scopes,
+  _@P@McpGroups groups,
+) async {
+  if (method == 'tools/call') {
+    final tool = params['name'];
+    if (tool == 'mcp_list_groups') return _@P@McpGroupListed(endpoint, scopes, groups);
+    if (tool == 'mcp_enable_group' || tool == 'mcp_disable_group') {
+      return _@P@McpGroupSwitched(tool as String, params['arguments'], tool == 'mcp_enable_group', endpoint, scopes, groups);
+    }
+    return null;
+  }
+  if (method == 'skills/get' || method == 'resources/read') return _@P@McpGroupSkill(method, params, endpoint, scopes);
+  return null;
 }";
 
 const INTERVIEW_HELPERS: &str = "/// Whether the client declared the elicitation `mode`: an empty `elicitation` is a form.
@@ -1688,6 +2306,128 @@ fn wrapped_table(prefix: &str, side: &str, service: &ServiceDef) -> String {
     )
 }
 
+/// `template` with each place a service that declares groups writes more than one that declares
+/// none filled in for the one it is.
+fn shaped(template: &str, grouped: bool) -> String {
+    let pick = |plain: &str, taught: &str| (if grouped { taught } else { plain }).to_owned();
+    template
+        .replace("@HOSTTYPE@", &pick("", "<Ctx>"))
+        .replace("@HOSTGROUPSARG@", &pick("", "required this.groups, "))
+        .replace(
+            "@HOSTGROUPSFIELD@",
+            &pick(
+                "",
+                "\n\n  /// Keeps the groups that are on for each caller.\n  final @N@McpGroupState<Ctx> groups;",
+            ),
+        )
+        .replace("@TOOLSLISTED@", &pick(GROUPS_NONE, ""))
+        .replace("@GROUPSPARAM@", &pick("", ",\n  _@P@McpGroups groups"))
+        .replace("@SEEN@", &pick("", "  await groups.seen();\n"))
+        .replace("@CAPTAUGHT@", &pick("", CAPABILITIES_TAUGHT))
+        .replace("@CAPLISTENED@", &pick("", CAPABILITIES_LISTENED))
+        .replace("@GROUPANSWER@", &pick("", GROUP_ANSWER))
+        .replace(
+            "@SKILLENTRY@",
+            &pick(
+                "",
+                "if (_@P@McpToolsListed(endpoint)) _@P@McpJson(_@P@McpGroupSkillEntry()), ",
+            ),
+        )
+        .replace(
+            "@ENDPOINTCHECK@",
+            &pick(
+                "  _@P@McpGroupsNone(endpoint);\n",
+                "  _@P@McpGroupsJoined(endpoint);\n",
+            ),
+        )
+        .replace("@SERVECONTEXT@", &pick("", SERVE_CONTEXT_GROUPED))
+        .replace(
+            "@SERVEROUTE@",
+            &pick(
+                SERVE_ROUTE_PLAIN,
+                "(part, method, params) => route(context(), part, method, params)",
+            ),
+        )
+        .replace("@GROUPARG@", &pick("", ", grouping"))
+        .replace("@HTTPTAIL@", &pick(HTTP_TAIL_PLAIN, HTTP_TAIL_GROUPED))
+        .replace(
+            "@HTTPGROUPING@",
+            &pick(
+                "",
+                "  final grouping = _@P@McpGrouping<Ctx>(groups, () => ctx);\n",
+            ),
+        )
+}
+
+/// The state manager of the groups, the memory state manager and the functions that answer for the
+/// groups: what only a service that declares groups writes.
+fn group_text(grouped: bool, named: &str, prefix: &str) -> String {
+    if !grouped {
+        return String::new();
+    }
+    let functions = GROUP_FUNCTIONS
+        .replace("@LISTDESC@", &quoted(LIST_GROUPS_DESCRIPTION))
+        .replace("@ENABLEDESC@", &quoted(ENABLE_GROUP_DESCRIPTION))
+        .replace("@DISABLEDESC@", &quoted(DISABLE_GROUP_DESCRIPTION))
+        .replace("@SKILLDESC@", &quoted(SKILL_DESCRIPTION))
+        .replace("@SKILLHEAD@", &quoted(&skill_head()))
+        .replace("@ISSUE@", &fault_issue_name(named));
+    format!(
+        "{}\n\n{}",
+        filled(GROUP_TYPES, named, prefix),
+        filled(&functions, named, prefix)
+    )
+}
+
+/// The groups a service declares, and the group each tool that is in one belongs to, as the
+/// members of the catalog write them.
+fn group_tables(service: &ServiceDef) -> (String, String) {
+    let groups = service
+        .groups
+        .iter()
+        .map(|group| {
+            format!(
+                "({}, {})",
+                quoted(&group.name),
+                group
+                    .description
+                    .as_deref()
+                    .map_or_else(|| "null".to_owned(), quoted)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let tools = tools_of(service)
+        .filter_map(|operation| {
+            let (group, _) = operation.mcp.group.as_ref()?;
+            Some(format!(
+                "{}: {}",
+                quoted(operation.mcp_tool_name()),
+                quoted(group)
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    (groups, tools)
+}
+
+/// The scopes each tool that asks for one needs, as the catalog writes them.
+fn tool_scope_table(service: &ServiceDef) -> String {
+    ScopeTable::of(service)
+        .tools
+        .iter()
+        .map(|(tool, needed)| {
+            let scopes = needed
+                .iter()
+                .map(|scope| quoted(scope))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{}: <String>[{scopes}]", quoted(tool))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn filled(template: &str, named: &str, prefix: &str) -> String {
     template
         .replace("@P@", prefix)
@@ -1703,8 +2443,13 @@ pub fn service_text(declared: &ServiceDef) -> String {
     let prefix = RenameRule::CamelCase.apply_to_variant(&named);
     let calls = Calls::of(service);
     let held = Resourced::of(service);
+    let grouped = !service.groups.is_empty();
+    let (groups, tool_groups) = group_tables(service);
     let mut published = vec![
-        filled(SERVER_HEAD, &named, &prefix)
+        filled(&shaped(SERVER_HEAD, grouped), &named, &prefix)
+            .replace("@GROUPS@", &groups)
+            .replace("@TOOLGROUPS@", &tool_groups)
+            .replace("@TOOLSCOPES@", &tool_scope_table(service))
             .replace(
                 "@SKILLFILESDECL@\n",
                 &skill_files_declaration(service, &prefix),
@@ -1748,7 +2493,16 @@ pub fn service_text(declared: &ServiceDef) -> String {
         published.push(task_helpers(service, &named, &prefix));
     }
     published.push(route_fn(service, &held, &named, &prefix));
-    published.push(filled(SERVER_ALONE, &named, &prefix));
+    published.push(group_text(grouped, &named, &prefix));
+    published.push(filled(
+        if grouped {
+            SERVER_ALONE_GROUPED
+        } else {
+            SERVER_ALONE
+        },
+        &named,
+        &prefix,
+    ));
     published
         .into_iter()
         .filter(|text| !text.is_empty())
@@ -3938,6 +4692,7 @@ pub fn seam(declared: &ServiceDef) -> TokenStream {
                 .join(", ");
             let names = Self::MCP_NAMES
                 .iter()
+                .filter(|(kind, _)| *kind != "group")
                 .map(|(kind, name)| literal(&format!("{kind}:{name}")))
                 .collect::<::std::vec::Vec<_>>()
                 .join(", ");

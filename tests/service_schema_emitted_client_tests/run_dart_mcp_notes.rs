@@ -3,7 +3,8 @@
 
 use super::mcp_note_services::{
     NoteBlocksServiceSchema, NoteCountServiceSchema, NoteGreetingServiceSchema,
-    NotePreviewServiceSchema, NoteReviewServiceSchema, note_count_dart, note_missing_dart,
+    NoteGroupedServiceSchema, NotePreviewServiceSchema, NoteReviewServiceSchema, note_count_dart,
+    note_missing_dart,
 };
 use super::run_dart_validate::analyzed;
 
@@ -57,6 +58,10 @@ fn the_dart_mcp_text_of_each_note_service_passes_the_analyzer() {
         (
             "mcp-notes-plain-analyze",
             module(false, surfaces!(NoteCountServiceSchema)),
+        ),
+        (
+            "mcp-notes-grouped-analyze",
+            module(false, surfaces!(NoteGroupedServiceSchema)),
         ),
     ] {
         analyzed(named, &written);
