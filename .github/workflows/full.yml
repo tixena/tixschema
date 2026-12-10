@@ -100,6 +100,16 @@ jobs:
         echo "TIXSCHEMA_NODE_MODULES=$RUNNER_TEMP/node" >> "$GITHUB_ENV"
         echo "TIXSCHEMA_TSC=$RUNNER_TEMP/node/node_modules/.bin/tsc" >> "$GITHUB_ENV"
 
+    # `just kotlin-libs` downloads only a jar the folder lacks, so a restored folder asks Maven
+    # Central for nothing until the justfile pins another version.
+    - name: Cache the Kotlin jars
+      uses: actions/cache@v3
+      with:
+        path: ~/.local/share/tixschema/kotlin-libs
+        key: ${{ runner.os }}-kotlin-libs-${{ hashFiles('justfile') }}
+        restore-keys: |
+          ${{ runner.os }}-kotlin-libs-
+
     - name: Install the Kotlin jars the emitted Kotlin compiles against
       run: just kotlin-libs
 
