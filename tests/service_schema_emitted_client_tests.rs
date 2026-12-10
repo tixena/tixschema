@@ -2192,6 +2192,12 @@ mod mcp_group_rows;
 #[path = "service_schema_emitted_client_tests/run_node_mcp_groups.rs"]
 mod run_node_mcp_groups;
 
+/// The emitted Kotlin `mcp` server run beside the Rust dispatchers over groups of tools.
+#[cfg(test)]
+#[cfg(feature = "kotlin")]
+#[path = "service_schema_emitted_client_tests/run_kotlin_mcp_groups.rs"]
+mod run_kotlin_mcp_groups;
+
 /// `ShelfService`, whose template and completion a request can fail to read or the validator can
 /// refuse, and its Rust dispatcher.
 #[cfg(test)]

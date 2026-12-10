@@ -24,7 +24,12 @@ use crate::service_schema::parse::{
 };
 use crate::service_schema::skills::written_frontmatter;
 use crate::service_schema::support::fault_fields_typescript_name;
+use crate::service_schema::transport::mcp::groups::{
+    DISABLE_GROUP_DESCRIPTION, ENABLE_GROUP_DESCRIPTION, LIST_GROUPS_DESCRIPTION,
+    SKILL_DESCRIPTION, skill_head,
+};
 use crate::service_schema::transport::mcp::resources::Resourced;
+use crate::utils::ts_quoted;
 use core::fmt::Write as _;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -42,7 +47,7 @@ val @P@McpCatalog: Map<String, List<String>> = mapOf<String, List<String>>(
   "prompts" to listOf<String>(@MCP_PROMPTS@),
   "skills" to listOf<String>(@MCP_SKILLS@),
   "capabilities" to listOf<String>(@MCP_CAPABILITIES@),
-)"#;
+@MCP_GROUPING@)"#;
 
 const SKILL_FILES: &str =
     "private val @P@McpSkillFiles: Map<String, String> = mapOf<String, String>(@MCP_SKILL_FILES@)";
@@ -59,11 +64,11 @@ const ENDPOINT: &str = r#"class @N@McpEndpoint(vararg catalogs: Map<String, List
     for (catalog in this.catalogs) {
       val names = catalog["names"].orEmpty()
       for (name in names) {
-        check(name !in earlier) { "two services share the MCP name $name" }
+        check(@@SHARED@@name !in earlier) { "two services share the MCP name $name" }
       }
       earlier.addAll(names)
     }
-  }
+@@ENDPOINT_GROUPS@@  }
 }"#;
 
 const PROTOCOL: &str = r#"private const val @P@McpVersionText = "2026-07-28"
@@ -288,12 +293,12 @@ private fun @P@McpDiscovered(instructions: String?, endpoint: @N@McpEndpoint, li
       }
     }
   }
-  if (extensions.isNotEmpty()) capabilities["extensions"] = JsonObject(extensions)
+@@DISCOVER_TAUGHT@@  if (extensions.isNotEmpty()) capabilities["extensions"] = JsonObject(extensions)
   val resources = capabilities["resources"]
   if (listens && resources is JsonObject) {
     capabilities["resources"] = JsonObject(resources + mapOf("listChanged" to JsonPrimitive(true), "subscribe" to JsonPrimitive(true)))
   }
-  return buildJsonObject {
+@@DISCOVER_LISTENED@@  return buildJsonObject {
     put("cacheScope", "public")
     put("capabilities", JsonObject(capabilities))
     if (instructions != null) put("instructions", instructions)
@@ -315,15 +320,37 @@ private fun @P@McpListedItems(endpoint: @N@McpEndpoint, key: String): JsonObject
     put("ttlMs", @P@McpListedForMs)
   }
 
-private fun @P@McpListedSkills(endpoint: @N@McpEndpoint): JsonObject {
-  val skills = endpoint.catalogs.flatMap { catalog -> catalog["skills"].orEmpty().map { Json.parseToJsonElement(it) } }
-  val written = skills.any { ((it as? JsonObject)?.get("resources") as? JsonPrimitive)?.content == "dynamic" }
-  return buildJsonObject {
-    put("cacheScope", if (written) "private" else "public")
+@@LISTED_SKILLS@@
+private fun @P@McpListedTools(endpoint: @N@McpEndpoint, scopes: List<String>?): JsonObject =
+  buildJsonObject {
+    put("cacheScope", if (scopes == null) "public" else "private")
     put("resultType", "complete")
-    put("skills", JsonArray(skills))
-    put("ttlMs", if (written) 0 else @P@McpListedForMs)
+    putJsonArray("tools") {
+      for (catalog in endpoint.catalogs) {
+        val needed = @P@McpScopeTable(catalog)
+        for (text in catalog["tools"].orEmpty()) {
+          if (@P@McpToolHeld(needed, text, scopes)) add(Json.parseToJsonElement(text))
+        }
+      }
+    }
+    put("ttlMs", @P@McpListedForMs)
   }
+
+private fun @P@McpToolName(text: String): String? =
+  ((Json.parseToJsonElement(text) as? JsonObject)?.get("name") as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/** The scopes each tool of [catalog] needs, by tool name. */
+private fun @P@McpScopeTable(catalog: Map<String, List<String>>): Map<String, List<String>> =
+  catalog["toolScopes"].orEmpty().associate { text ->
+    val entry = Json.parseToJsonElement(text) as JsonObject
+    (entry.getValue("tool") as JsonPrimitive).content to (entry.getValue("scopes") as JsonArray).map { (it as JsonPrimitive).content }
+  }
+
+/** Whether the caller holds every scope the tool described by [text] needs. Where [scopes] is `null` the caller's scopes are not known, and every tool is held. */
+private fun @P@McpToolHeld(needed: Map<String, List<String>>, text: String, scopes: List<String>?): Boolean {
+  if (scopes == null || needed.isEmpty()) return true
+  val name = @P@McpToolName(text) ?: return true
+  return needed[name]?.all { it in scopes } ?: true
 }
 
 /** Whether any service of the endpoint offers the tasks extension. */
@@ -493,6 +520,9 @@ sealed interface @N@McpChange {
   /** The list of resources changed. */
   object ResourcesListChanged : @N@McpChange
 
+  /** The list of tools changed for the caller of the stream. */
+  object ToolsListChanged : @N@McpChange
+
   /** One resource changed. */
   data class ResourceUpdated(val uri: String) : @N@McpChange
 
@@ -523,9 +553,9 @@ class @N@McpInFlight {
 
 /**
  * What [@P@McpServe] writes to, and the requests it has in flight. [changes] is where
- * `subscriptions/listen` takes its changes from; `null` where the host offers none.
+ * `subscriptions/listen` takes its changes from; `null` where the host offers none.@@HOST_DOC@@
  */
-class @N@McpHost(val writer: @N@McpWriter, val inFlight: @N@McpInFlight, val changes: @N@McpChanges? = null)
+class @N@McpHost(val writer: @N@McpWriter, val inFlight: @N@McpInFlight, @@HOST_GROUPS@@val changes: @N@McpChanges? = null)
 
 private fun @P@McpToken(message: JsonObject): JsonPrimitive? {
   val token = (@P@McpParams(message)["_meta"] as? JsonObject)?.get("progressToken") as? JsonPrimitive
@@ -557,23 +587,24 @@ private fun @P@McpResponseText(id: JsonElement, answered: JsonObject, serverName
     },
   )
 
-private fun @P@McpBegin(
+private @@SUSPEND@@fun @P@McpBegin(
   text: String,
   instructions: String?,
   endpoint: @N@McpEndpoint,
   serverName: String,
   named: Boolean,
   listens: Boolean,
+  scopes: List<String>?@@BEGIN_PARAMETER@@,
 ): @P@McpBegun {
   val (request, refusal) = @P@McpReadRequest(text)
   if (request == null) return @P@McpBegun.Answered(@P@McpServeText(refusal ?: JsonNull))
   val id = request["id"] ?: return @P@McpBegun.Notified(request)
   val unchecked = @P@McpChecked(request)
   if (unchecked != null) return @P@McpBegun.Answered(@P@McpServeText(unchecked))
-  val method = (request["method"] as JsonPrimitive).content
-  val answered: JsonObject = when (method) {
+@@BEGIN_GROUPS@@  val method = (request["method"] as JsonPrimitive).content
+@@GROUP_ANSWER@@  val answered: JsonObject = when (method) {
     "server/discover" -> @P@McpResultOf(@P@McpDiscovered(instructions, endpoint, listens))
-    "tools/list" -> @P@McpResultOf(@P@McpListedItems(endpoint, "tools"))
+    "tools/list" -> @P@McpResultOf(@P@McpListedTools(endpoint, scopes))
     "resources/templates/list" -> @P@McpResultOf(@P@McpListedItems(endpoint, "resourceTemplates"))
     "prompts/list" -> @P@McpResultOf(@P@McpListedItems(endpoint, "prompts"))
     "skills/list" -> @P@McpResultOf(@P@McpListedSkills(endpoint))
@@ -686,6 +717,10 @@ private suspend fun @P@McpListen(
   if (listed != null && !(listed is JsonPrimitive && !listed.isString && (listed.content == "true" || listed.content == "false"))) {
     return invalid("`resourcesListChanged` is not a boolean")
   }
+  val toolsAsked = filter["toolsListChanged"]
+  if (toolsAsked != null && !(toolsAsked is JsonPrimitive && !toolsAsked.isString && (toolsAsked.content == "true" || toolsAsked.content == "false"))) {
+    return invalid("`toolsListChanged` is not a boolean")
+  }
   val uris = filter["resourceSubscriptions"]
   if (uris != null && !(uris is JsonArray && uris.all { it is JsonPrimitive && it.isString })) {
     return invalid("`resourceSubscriptions` is not an array of strings")
@@ -702,7 +737,7 @@ private suspend fun @P@McpListen(
     if (listed?.toString() == "true") agreed["resourcesListChanged"] = JsonPrimitive(true)
     if (uris is JsonArray && uris.isNotEmpty()) agreed["resourceSubscriptions"] = uris
   }
-  if (@P@McpTasked(endpoint) && tasks is JsonArray && tasks.isNotEmpty()) agreed["taskIds"] = tasks
+@@LISTEN_TOOLS@@  if (@P@McpTasked(endpoint) && tasks is JsonArray && tasks.isNotEmpty()) agreed["taskIds"] = tasks
   fun notified(method: String, given: Map<String, JsonElement>): String =
     @P@McpServeText(
       buildJsonObject {
@@ -712,6 +747,7 @@ private suspend fun @P@McpListen(
       },
     )
   val lists = agreed.containsKey("resourcesListChanged")
+  val toolsListed = agreed.containsKey("toolsListChanged")
   val watched = (agreed["resourceSubscriptions"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
   val followed = (agreed["taskIds"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
   if (!call.write(notified("notifications/subscriptions/acknowledged", mapOf("notifications" to JsonObject(agreed))))) return ended
@@ -729,6 +765,8 @@ private suspend fun @P@McpListen(
     val written = when (change) {
       is @N@McpChange.ResourcesListChanged ->
         !lists || call.write(notified("notifications/resources/list_changed", emptyMap()))
+      is @N@McpChange.ToolsListChanged ->
+        !toolsListed || call.write(notified("notifications/tools/list_changed", emptyMap()))
       is @N@McpChange.ResourceUpdated ->
         change.uri !in watched || call.write(notified("notifications/resources/updated", mapOf("uri" to JsonPrimitive(change.uri))))
       is @N@McpChange.KeepAlive -> call.keepAlive()
@@ -754,7 +792,7 @@ suspend fun @P@McpServe(
   host: @N@McpHost,
   route: suspend (call: @N@McpCall, part: Int, method: String, params: JsonObject) -> JsonObject?,
 ): String? {
-  val request = when (val begun = @P@McpBegin(text, instructions, endpoint, serverName, false, host.changes != null)) {
+@@SERVE_MADE@@  val request = when (val begun = @P@McpBegin(text, instructions, endpoint, serverName, false, host.changes != null, null@@SERVE_GROUPS@@)) {
     is @P@McpBegun.Answered -> return begun.text
     is @P@McpBegun.Notified -> {
       if ((begun.notice["method"] as JsonPrimitive).content == "notifications/cancelled") {
@@ -764,7 +802,7 @@ suspend fun @P@McpServe(
     }
     is @P@McpBegun.Routed -> begun.request
   }
-  val call = @N@McpCall(@P@McpToken(request), host.writer)
+  val call = @@SERVE_CALL@@
   val leave = host.inFlight.enter(request["id"] ?: JsonNull, call)
   try {
     val listening = host.changes
@@ -1178,7 +1216,7 @@ const DISPATCHERS: &str = "/**
  * and [inFlight] lists the requests `notifications/cancelled` can reach.
  */
 fun create@N@McpDispatcher(
-  handlers: (@N@McpCall) -> @N@Handlers,
+  handlers: (@N@McpCall) -> @@BUILT@@,
 ): suspend (text: String, writer: @N@McpWriter, inFlight: @N@McpInFlight) -> String? =
   create@N@McpDispatcher(null, handlers)
 
@@ -1188,7 +1226,7 @@ fun create@N@McpDispatcher(
  */
 fun create@N@McpDispatcher(
   changes: @N@McpChanges?,
-  handlers: (@N@McpCall) -> @N@Handlers,
+  handlers: (@N@McpCall) -> @@BUILT@@,
 ): suspend (text: String, writer: @N@McpWriter, inFlight: @N@McpInFlight) -> String? =
   create@N@McpDispatcher(changes, ::@P@McpToStderr, handlers)
 
@@ -1199,15 +1237,10 @@ fun create@N@McpDispatcher(
 fun create@N@McpDispatcher(
   changes: @N@McpChanges?,
   onFault: (@F@) -> Unit,
-  handlers: (@N@McpCall) -> @N@Handlers,
+  handlers: (@N@McpCall) -> @@BUILT@@,
 ): suspend (text: String, writer: @N@McpWriter, inFlight: @N@McpInFlight) -> String? {
   val endpoint = @N@McpEndpoint(@P@McpCatalog)
-  return { text, writer, inFlight ->
-    @P@McpServe(text, @P@McpServerName, @P@McpInstructions, endpoint, @N@McpHost(writer, inFlight, changes)) { call, _, method, params ->
-      create@N@McpRoute(handlers(call), onFault)(method, params)
-    }
-  }
-}";
+@@DISPATCH_BODY@@}";
 
 const HTTP: &str = r#"/** An HTTP request in plain terms. `path` is the request's path, with or without its query. */
 data class @N@McpHttpRequest(val method: String, val path: String, val headers: List<Pair<String, String>>, val body: ByteArray) {
@@ -1264,9 +1297,9 @@ sealed interface @N@McpDenied {
   object Forbidden : @N@McpDenied
 }
 
-/** What `admit` answers: the handlers built for the caller and, where the caller decides it, the name the server answers as with every public answer of the request made private, or why the request is refused. */
+/** What `admit` answers: the handlers built for the caller@@ADMITTED_DOC@@ and, where the caller decides it, the name the server answers as with every public answer of the request made private and the scopes the caller holds, which `tools/list` is held to, or why the request is refused. */
 sealed interface @N@McpAdmitted {
-  data class Caller(val handlers: @N@Handlers, val serverName: String? = null) : @N@McpAdmitted
+  data class Caller(val handlers: @N@Handlers, @@CALLER_GROUPS@@val serverName: String? = null, val scopes: List<String>? = null) : @N@McpAdmitted
   data class Denied(val denied: @N@McpDenied) : @N@McpAdmitted
 }
 
@@ -1446,7 +1479,7 @@ suspend fun @P@McpServeHttp(
   val answeredAs = admitted.serverName ?: serverName
   val (text, refused) = @P@McpAfterAdmit(request, changes != null, endpoint)
   if (text == null) return refused ?: @P@McpWithoutBody(400)
-  val asked = when (val begun = @P@McpBegin(text, instructions, endpoint, answeredAs, named, changes != null)) {
+  val asked = when (val begun = @P@McpBegin(text, instructions, endpoint, answeredAs, named, changes != null, admitted.scopes@@HTTP_GROUPS@@)) {
     is @P@McpBegun.Answered -> return @P@McpHttpAnswer(begun.text)
     is @P@McpBegun.Notified -> return @P@McpHttpAnswer(null)
     is @P@McpBegun.Routed -> begun.request
@@ -1521,6 +1554,483 @@ fun create@N@McpHttpDispatcher(
       create@N@McpRoute(caller, onFault)(method, params)
     }
   }
+}"#;
+
+const ENDPOINT_GROUPS_NONE: &str = r#"    for (catalog in this.catalogs) {
+      for (text in catalog["groups"].orEmpty()) {
+        val declared = ((Json.parseToJsonElement(text) as JsonObject).getValue("name") as JsonPrimitive).content
+        throw IllegalStateException("this endpoint serves no groups, and a service declares the group `$declared`")
+      }
+    }
+"#;
+
+const ENDPOINT_GROUPS_JOINED: &str = r#"    val described = mutableMapOf<String, String>()
+    val named = mutableSetOf<String>()
+    for (catalog in this.catalogs) {
+      for (text in catalog["groups"].orEmpty()) {
+        val group = Json.parseToJsonElement(text) as JsonObject
+        val name = (group.getValue("name") as JsonPrimitive).content
+        named.add(name)
+        val description = (group["description"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+        val earlier = described[name]
+        check(earlier == null || earlier == description) { "two services describe the group `$name` differently" }
+        described[name] = description
+      }
+    }
+    for (name in named) {
+      check(name in described) { "no service describes the group `$name`" }
+    }
+"#;
+
+const DISCOVER_TAUGHT: &str = r#"  if (@P@McpToolsListed(endpoint)) {
+    if (capabilities["resources"] == null) capabilities["resources"] = JsonObject(emptyMap())
+    extensions.getOrPut("io.modelcontextprotocol/skills") { JsonObject(emptyMap()) }
+  }
+"#;
+
+const DISCOVER_LISTENED: &str = r#"  val tools = capabilities["tools"]
+  if (listens && tools is JsonObject && @P@McpToolsListed(endpoint)) {
+    capabilities["tools"] = JsonObject(tools + mapOf("listChanged" to JsonPrimitive(true)))
+  }
+"#;
+
+const LISTED_SKILLS_PLAIN: &str = r#"private fun @P@McpListedSkills(endpoint: @N@McpEndpoint): JsonObject {
+  val skills = endpoint.catalogs.flatMap { catalog -> catalog["skills"].orEmpty().map { Json.parseToJsonElement(it) } }
+  val written = skills.any { ((it as? JsonObject)?.get("resources") as? JsonPrimitive)?.content == "dynamic" }
+  return buildJsonObject {
+    put("cacheScope", if (written) "private" else "public")
+    put("resultType", "complete")
+    put("skills", JsonArray(skills))
+    put("ttlMs", if (written) 0 else @P@McpListedForMs)
+  }
+}
+"#;
+
+const LISTED_SKILLS_TAUGHT: &str = r#"private fun @P@McpListedSkills(endpoint: @N@McpEndpoint): JsonObject {
+  val skills = endpoint.catalogs.flatMap { catalog -> catalog["skills"].orEmpty().map { Json.parseToJsonElement(it) } }
+  val taught = @P@McpToolsListed(endpoint)
+  val written = taught || skills.any { ((it as? JsonObject)?.get("resources") as? JsonPrimitive)?.content == "dynamic" }
+  return buildJsonObject {
+    put("cacheScope", if (written) "private" else "public")
+    put("resultType", "complete")
+    put("skills", JsonArray(if (taught) listOf<JsonElement>(@P@McpGroupSkillEntry()) + skills else skills))
+    put("ttlMs", if (written) 0 else @P@McpListedForMs)
+  }
+}
+"#;
+
+const LISTEN_TOOLS: &str = r#"  if (@P@McpToolsListed(endpoint) && toolsAsked?.toString() == "true") agreed["toolsListChanged"] = JsonPrimitive(true)
+"#;
+
+const BEGIN_GROUPS: &str = "  val grouping = @P@McpGroups(groupsOf(request))\n  grouping.seen()\n";
+
+const GROUP_ANSWER: &str = "  val grouped = @P@McpGroupAnswer(method, @P@McpParams(request), endpoint, scopes, grouping)
+  if (grouped != null) return @P@McpBegun.Answered(@P@McpResponseText(id, grouped, serverName, named))
+";
+
+const DISPATCH_PLAIN: &str = "  return { text, writer, inFlight ->
+    @P@McpServe(text, @P@McpServerName, @P@McpInstructions, endpoint, @N@McpHost(writer, inFlight, changes)) { call, _, method, params ->
+      create@N@McpRoute(handlers(call), onFault)(method, params)
+    }
+  }
+";
+
+const DISPATCH_GROUPED: &str = "  return { text, writer, inFlight ->
+    var built: Pair<@N@McpCall, @N@McpCaller>? = null
+    val callerOf = { call: @N@McpCall ->
+      val held = built
+      if (held != null && held.first === call) held.second else handlers(call).also { built = call to it }
+    }
+    @P@McpServe(text, @P@McpServerName, @P@McpInstructions, endpoint, @N@McpHost(writer, inFlight, { call -> callerOf(call).groups }, changes)) { call, _, method, params ->
+      create@N@McpRoute(callerOf(call).handlers, onFault)(method, params)
+    }
+  }
+";
+
+const GROUP_TYPES: &str = "/** Keeps the groups that are on for one caller. A state manager that cannot answer answers `null` or `false`; nothing throws for it. */
+interface @N@McpGroupState {
+  /** The groups that are on for the caller, or `null` where they cannot be read. */
+  suspend fun enabled(): List<String>?
+
+  /** The caller made a request. The default does nothing. */
+  suspend fun seen() {}
+
+  /** Turns one group on (`true`) or off (`false`) for the caller. `false` where it cannot be written. */
+  suspend fun set(group: String, on: Boolean): Boolean
+}
+
+/** What the stdio dispatcher's `handlers` answers for one call: the handlers and the state manager of the caller. */
+data class @N@McpCaller(val handlers: @N@Handlers, val groups: @N@McpGroupState)
+
+/**
+ * Keeps the groups of each caller in the memory of this process. The groups of a caller expire
+ * [expiryMinutes] after the caller's last request: `seen` renews the time, `enabled` and `set` do
+ * not. [clock] answers milliseconds that never go back. `Key` is compared by `equals` and `hashCode`.
+ */
+class @N@McpMemoryGroups<Key>(
+  expiryMinutes: Int,
+  private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+  private class Kept(val groups: MutableSet<String>, var seenAt: Long)
+
+  private val expiry = expiryMinutes * 60000L
+  private val lock = Any()
+  private val callers = HashMap<Key, Kept>()
+  private val changed = HashMap<Key, Long>()
+  private val waiting = HashMap<Key, MutableSet<kotlinx.coroutines.CompletableDeferred<Unit>>>()
+  private var ticks = 0L
+
+  private fun live(key: Key, now: Long): Kept? {
+    val held = callers[key]
+    if (held != null && maxOf(0L, now - held.seenAt) >= expiry) {
+      callers.remove(key)
+      return null
+    }
+    return held
+  }
+
+  private fun announce(key: Key) {
+    ticks += 1
+    changed[key] = ticks
+    waiting.remove(key)?.forEach { it.complete(Unit) }
+  }
+
+  private fun renewed(key: Key) {
+    val now = clock()
+    val held = live(key, now)
+    if (held != null) held.seenAt = now
+  }
+
+  private fun switched(key: Key, group: String, on: Boolean) {
+    val now = clock()
+    val held = live(key, now)
+    if ((held?.groups?.contains(group) ?: false) == on) return
+    announce(key)
+    if (on) {
+      if (held == null) callers[key] = Kept(mutableSetOf(group), now) else held.groups.add(group)
+    } else if (held != null) {
+      held.groups.remove(group)
+      if (held.groups.isEmpty()) callers.remove(key)
+    }
+  }
+
+  /** The state manager of the caller [key]. */
+  fun of(key: Key): @N@McpGroupState = object : @N@McpGroupState {
+    override suspend fun enabled(): List<String>? = synchronized(lock) {
+      live(key, clock())?.groups?.sortedWith(Comparator { left, right -> @P@McpByBytes(left, right) }).orEmpty()
+    }
+
+    override suspend fun seen() {
+      synchronized(lock) { renewed(key) }
+    }
+
+    override suspend fun set(group: String, on: Boolean): Boolean {
+      synchronized(lock) { switched(key, group, on) }
+      return true
+    }
+  }
+
+  /** The changes of the groups of the caller [key], for a `subscriptions/listen` of that caller: each call answers `ToolsListChanged` once for each time a group is turned on or off before it is called again, and waits otherwise. */
+  fun changes(key: Key): @N@McpChanges {
+    var seen = synchronized(lock) { ticks }
+    return {
+      var found = false
+      while (!found) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        found = synchronized(lock) {
+          val last = changed[key] ?: 0L
+          if (last > seen) {
+            seen = last
+            true
+          } else {
+            waiting.getOrPut(key) { mutableSetOf() }.add(gate)
+            false
+          }
+        }
+        if (!found) {
+          try {
+            gate.await()
+          } finally {
+            synchronized(lock) { waiting[key]?.remove(gate) }
+          }
+        }
+      }
+      @N@McpChange.ToolsListChanged
+    }
+  }
+}";
+
+const GROUP_FUNCTIONS: &str = r#"private const val @P@McpGroupSkillUri = "skill://mcp-tool-groups/SKILL.md"
+
+/** A group of the endpoint that holds a tool: what it is described with and the tools it holds. */
+private class @P@McpHeld(val name: String, var description: String?, val tools: MutableList<String>)
+
+/** The state manager of the caller of the request in flight. One that throws is one that cannot answer. */
+private class @P@McpGroups(private val state: @N@McpGroupState) {
+  suspend fun enabled(): List<String>? =
+    try {
+      state.enabled()
+    } catch (stopped: CancellationException) {
+      throw stopped
+    } catch (failed: Exception) {
+      null
+    }
+
+  suspend fun seen() {
+    try {
+      state.seen()
+    } catch (stopped: CancellationException) {
+      throw stopped
+    } catch (failed: Exception) {
+      return
+    }
+  }
+
+  suspend fun set(group: String, on: Boolean): Boolean =
+    try {
+      state.set(group, on)
+    } catch (stopped: CancellationException) {
+      throw stopped
+    } catch (failed: Exception) {
+      false
+    }
+}
+
+/** [left] before [right] as UTF-8 orders them. */
+private fun @P@McpByBytes(left: String, right: String): Int {
+  val first = left.encodeToByteArray()
+  val second = right.encodeToByteArray()
+  for (at in 0 until minOf(first.size, second.size)) {
+    val difference = (first[at].toInt() and 0xff) - (second[at].toInt() and 0xff)
+    if (difference != 0) return difference
+  }
+  return first.size - second.size
+}
+
+/** The group each tool of [catalog] that is in one belongs to, by tool name. */
+private fun @P@McpToolGroups(catalog: Map<String, List<String>>): Map<String, String> =
+  catalog["toolGroups"].orEmpty().associate { text ->
+    val entry = Json.parseToJsonElement(text) as JsonObject
+    (entry.getValue("tool") as JsonPrimitive).content to (entry.getValue("group") as JsonPrimitive).content
+  }
+
+/** The groups of the endpoint that hold a tool, in name order, each with the one description it is given and the tools of every service, in the endpoint's order. A tool that needs a scope outside [scopes] is left out, and so is a group left with none. */
+private fun @P@McpHeldGroups(endpoint: @N@McpEndpoint, scopes: List<String>?): List<@P@McpHeld> {
+  val held = linkedMapOf<String, @P@McpHeld>()
+  for (catalog in endpoint.catalogs) {
+    for (text in catalog["groups"].orEmpty()) {
+      val entry = Json.parseToJsonElement(text) as JsonObject
+      val name = (entry.getValue("name") as JsonPrimitive).content
+      val description = (entry["description"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+      val earlier = held[name]
+      if (earlier == null) held[name] = @P@McpHeld(name, description, mutableListOf()) else if (earlier.description == null) earlier.description = description
+    }
+    val grouped = @P@McpToolGroups(catalog)
+    if (grouped.isEmpty()) continue
+    val needed = @P@McpScopeTable(catalog)
+    for (text in catalog["tools"].orEmpty()) {
+      val tool = @P@McpToolName(text) ?: continue
+      val group = grouped[tool] ?: continue
+      if (@P@McpToolHeld(needed, text, scopes)) held[group]?.tools?.add(tool)
+    }
+  }
+  return held.values.filter { it.tools.isNotEmpty() }.sortedWith(Comparator { left, right -> @P@McpByBytes(left.name, right.name) })
+}
+
+/** Whether the endpoint lists the tools of groups, so that its list of tools can change. */
+private fun @P@McpToolsListed(endpoint: @N@McpEndpoint): Boolean = @P@McpHeldGroups(endpoint, null).isNotEmpty()
+
+/** The three tools that turn a group on and off, for the groups in [held]. */
+private fun @P@McpGroupTools(held: List<@P@McpHeld>): List<JsonElement> {
+  val chosen = buildJsonObject {
+    put("additionalProperties", false)
+    put(
+      "properties",
+      buildJsonObject {
+        put("group", buildJsonObject { put("enum", buildJsonArray { for (group in held) add(group.name) }); put("type", "string") })
+      },
+    )
+    put("required", buildJsonArray { add("group") })
+    put("type", "object")
+  }
+  return listOf(
+    buildJsonObject {
+      put("annotations", buildJsonObject { put("readOnlyHint", true) })
+      put("description", @LIST_DESCRIPTION@)
+      put(
+        "inputSchema",
+        buildJsonObject {
+          put("additionalProperties", false)
+          put("properties", buildJsonObject {})
+          put("required", buildJsonArray {})
+          put("type", "object")
+        },
+      )
+      put("name", "mcp_list_groups")
+      put("title", "Mcp List Groups")
+    },
+    buildJsonObject {
+      put("description", @ENABLE_DESCRIPTION@)
+      put("inputSchema", chosen)
+      put("name", "mcp_enable_group")
+      put("title", "Mcp Enable Group")
+    },
+    buildJsonObject {
+      put("description", @DISABLE_DESCRIPTION@)
+      put("inputSchema", chosen)
+      put("name", "mcp_disable_group")
+      put("title", "Mcp Disable Group")
+    },
+  )
+}
+
+private fun @P@McpGroupsUnread(): JsonObject =
+  @P@McpErrorOf(@P@McpErrorObject(-32603, "The groups that are on could not be read.", null))
+
+/** The `tools/list` of the caller: the three tools, then each tool whose group is not off for the caller, in the endpoint's order. */
+private suspend fun @P@McpGroupList(endpoint: @N@McpEndpoint, scopes: List<String>?, groups: @P@McpGroups): JsonObject {
+  val on = groups.enabled() ?: return @P@McpGroupsUnread()
+  val held = @P@McpHeldGroups(endpoint, scopes)
+  val items = mutableListOf<JsonElement>()
+  if (held.isNotEmpty()) items.addAll(@P@McpGroupTools(held))
+  for (catalog in endpoint.catalogs) {
+    val grouped = @P@McpToolGroups(catalog)
+    val needed = @P@McpScopeTable(catalog)
+    for (text in catalog["tools"].orEmpty()) {
+      val group = @P@McpToolName(text)?.let { grouped[it] }
+      if (@P@McpToolHeld(needed, text, scopes) && (group == null || group in on)) items.add(Json.parseToJsonElement(text))
+    }
+  }
+  return @P@McpResultOf(
+    buildJsonObject {
+      put("cacheScope", "private")
+      put("resultType", "complete")
+      put("tools", JsonArray(items))
+      put("ttlMs", 0)
+    },
+  )
+}
+
+/** `mcp_list_groups`: each group, what it holds, its tools and whether it is on. */
+private suspend fun @P@McpGroupListed(endpoint: @N@McpEndpoint, scopes: List<String>?, groups: @P@McpGroups): JsonObject {
+  val on = groups.enabled() ?: return @P@McpGroupsUnread()
+  return @P@McpDone(
+    buildJsonObject {
+      putJsonArray("groups") {
+        for (group in @P@McpHeldGroups(endpoint, scopes)) {
+          val description = group.description
+          add(
+            buildJsonObject {
+              if (description != null) put("description", description)
+              put("name", group.name)
+              put("on", group.name in on)
+              put("tools", buildJsonArray { for (tool in group.tools) add(tool) })
+            },
+          )
+        }
+      }
+    },
+    null,
+  )
+}
+
+/** `mcp_enable_group` (`on`) or `mcp_disable_group`: the groups that are on afterwards. */
+private suspend fun @P@McpGroupSwitched(
+  tool: String,
+  given: JsonElement?,
+  on: Boolean,
+  endpoint: @N@McpEndpoint,
+  scopes: List<String>?,
+  groups: @P@McpGroups,
+): JsonObject {
+  val held = @P@McpHeldGroups(endpoint, scopes)
+  val named = ((given as? JsonObject)?.get("group") as? JsonPrimitive)?.takeIf { it.isString }?.content
+  if (named == null || held.none { it.name == named }) {
+    return @P@McpFaulted(@P@McpFaultObject("failed-validation", tool, null, listOf("group" to "not the name of a group of this server")))
+  }
+  if (!groups.set(named, on)) {
+    return @P@McpDone(null, if (on) "The group could not be turned on." else "The group could not be turned off.")
+  }
+  val now = groups.enabled() ?: return @P@McpGroupsUnread()
+  return @P@McpDone(
+    buildJsonObject { put("on", buildJsonArray { for (group in held) if (group.name in now) add(group.name) }) },
+    null,
+  )
+}
+
+/** The entry of `skills/list` for the skill that teaches the groups. */
+private fun @P@McpGroupSkillEntry(): JsonObject =
+  buildJsonObject {
+    put("frontmatter", buildJsonObject { put("description", @SKILL_DESCRIPTION@); put("name", "mcp-tool-groups") })
+    put("resources", "dynamic")
+    put("uri", @P@McpGroupSkillUri)
+  }
+
+/** The text of the skill for the caller whose groups are [held], each `|` of a cell escaped. */
+private fun @P@McpGroupSkillText(held: List<@P@McpHeld>): String {
+  val text = StringBuilder(@SKILL_HEAD@)
+  for (group in held) {
+    val tools = group.tools.joinToString(", ") { "`$it`" }
+    val cell = (group.description ?: "").replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ').replace("|", "\\|")
+    text.append("| `${group.name}` | $cell | $tools |\n")
+  }
+  return text.toString()
+}
+
+/** What `skills/get` and `resources/read` answer for the skill of the groups, `null` for any other request. */
+private fun @P@McpGroupSkill(method: String, params: JsonObject, endpoint: @N@McpEndpoint, scopes: List<String>?): JsonObject? {
+  if (method == "skills/get") {
+    val name = @P@McpNamed(params, method)
+    if (name != "mcp-tool-groups" && name != @P@McpGroupSkillUri) return null
+    if (!@P@McpToolsListed(endpoint)) return null
+    return @P@McpResultOf(
+      buildJsonObject {
+        put("cacheScope", "private")
+        put("resultType", "complete")
+        put("skill", @P@McpGroupSkillEntry())
+        put("ttlMs", 0)
+      },
+    )
+  }
+  val uri = (params["uri"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  if (uri != @P@McpGroupSkillUri || !@P@McpToolsListed(endpoint)) return null
+  return @P@McpResultOf(
+    buildJsonObject {
+      put("cacheScope", "private")
+      putJsonArray("contents") {
+        add(
+          buildJsonObject {
+            put("mimeType", "text/markdown")
+            put("text", @P@McpGroupSkillText(@P@McpHeldGroups(endpoint, scopes)))
+            put("uri", @P@McpGroupSkillUri)
+          },
+        )
+      }
+      put("resultType", "complete")
+      put("ttlMs", 0)
+    },
+  )
+}
+
+/** What the groups answer: `tools/list` for the caller, the three tools and the skill. `null` for any other request. */
+private suspend fun @P@McpGroupAnswer(
+  method: String,
+  params: JsonObject,
+  endpoint: @N@McpEndpoint,
+  scopes: List<String>?,
+  groups: @P@McpGroups,
+): JsonObject? {
+  if (method == "tools/list") return @P@McpGroupList(endpoint, scopes, groups)
+  if (method == "tools/call") {
+    return when ((params["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content) {
+      "mcp_list_groups" -> @P@McpGroupListed(endpoint, scopes, groups)
+      "mcp_enable_group" -> @P@McpGroupSwitched("mcp_enable_group", params["arguments"], true, endpoint, scopes, groups)
+      "mcp_disable_group" -> @P@McpGroupSwitched("mcp_disable_group", params["arguments"], false, endpoint, scopes, groups)
+      else -> null
+    }
+  }
+  if (method == "skills/get" || method == "resources/read") return @P@McpGroupSkill(method, params, endpoint, scopes)
+  return null
 }"#;
 
 /// The types an `mcp(task(...))` operation answers, as the service module declares them in Rust:
@@ -2831,6 +3341,169 @@ fn read_dispatch(service: &ServiceDef, held: &Resourced<'_>, prefix: &str, named
     text
 }
 
+/// `template` with each place a service that declares groups writes more than one that declares
+/// none filled in for the one it is.
+fn shaped(template: &str, grouped: bool) -> String {
+    let pick = |plain: &str, taught: &str| (if grouped { taught } else { plain }).to_owned();
+    template
+        .replace("@@SHARED@@", &pick("", "name.startsWith(\"group:\") || "))
+        .replace("@@ENDPOINT_GROUPS@@", &pick(ENDPOINT_GROUPS_NONE, ENDPOINT_GROUPS_JOINED))
+        .replace("@@DISCOVER_TAUGHT@@", &pick("", DISCOVER_TAUGHT))
+        .replace("@@DISCOVER_LISTENED@@", &pick("", DISCOVER_LISTENED))
+        .replace(
+            "@@LISTED_SKILLS@@",
+            &pick(LISTED_SKILLS_PLAIN, LISTED_SKILLS_TAUGHT),
+        )
+        .replace(
+            "@@HOST_GROUPS@@",
+            &pick("", "val groups: (@N@McpCall) -> @N@McpGroupState, "),
+        )
+        .replace(
+            "@@HOST_DOC@@",
+            &pick(
+                "",
+                "\n * [groups] answers the state manager of the caller of the request in flight.",
+            ),
+        )
+        .replace("@@SUSPEND@@", &pick("", "suspend "))
+        .replace(
+            "@@BEGIN_PARAMETER@@",
+            &pick("", ",\n  groupsOf: (JsonObject) -> @N@McpGroupState"),
+        )
+        .replace("@@BEGIN_GROUPS@@", &pick("", BEGIN_GROUPS))
+        .replace("@@GROUP_ANSWER@@", &pick("", GROUP_ANSWER))
+        .replace("@@LISTEN_TOOLS@@", &pick("", LISTEN_TOOLS))
+        .replace(
+            "@@SERVE_MADE@@",
+            &pick("", "  var made: @N@McpCall? = null\n"),
+        )
+        .replace(
+            "@@SERVE_GROUPS@@",
+            &pick(
+                "",
+                ", { parsed -> host.groups(@N@McpCall(@P@McpToken(parsed), host.writer).also { made = it }) }",
+            ),
+        )
+        .replace(
+            "@@SERVE_CALL@@",
+            &pick(
+                "@N@McpCall(@P@McpToken(request), host.writer)",
+                "made ?: @N@McpCall(@P@McpToken(request), host.writer)",
+            ),
+        )
+        .replace("@@HTTP_GROUPS@@", &pick("", ", { admitted.groups }"))
+        .replace(
+            "@@ADMITTED_DOC@@",
+            &pick("", " and the state manager of its groups"),
+        )
+        .replace(
+            "@@CALLER_GROUPS@@",
+            &pick("", "val groups: @N@McpGroupState, "),
+        )
+        .replace("@@BUILT@@", &pick("@N@Handlers", "@N@McpCaller"))
+        .replace(
+            "@@DISPATCH_BODY@@",
+            &pick(DISPATCH_PLAIN, DISPATCH_GROUPED),
+        )
+}
+
+/// The state manager of the groups, the memory state manager and the functions that answer for the
+/// groups: what only a service that declares groups writes.
+fn group_text(grouped: bool, prefix: &str, named: &str, fields: &str) -> String {
+    if !grouped {
+        return String::new();
+    }
+    let functions = GROUP_FUNCTIONS
+        .replace(
+            "@LIST_DESCRIPTION@",
+            &kotlin_quoted(LIST_GROUPS_DESCRIPTION),
+        )
+        .replace(
+            "@ENABLE_DESCRIPTION@",
+            &kotlin_quoted(ENABLE_GROUP_DESCRIPTION),
+        )
+        .replace(
+            "@DISABLE_DESCRIPTION@",
+            &kotlin_quoted(DISABLE_GROUP_DESCRIPTION),
+        )
+        .replace("@SKILL_DESCRIPTION@", &kotlin_quoted(SKILL_DESCRIPTION))
+        .replace("@SKILL_HEAD@", &kotlin_quoted(&skill_head()));
+    format!(
+        "{}\n\n{}",
+        fill(GROUP_TYPES, prefix, named, fields),
+        fill(&functions, prefix, named, fields)
+    )
+}
+
+/// The members of the catalog that name the groups of a service, the group each of its tools is in
+/// and the scopes each of its tools needs, one JSON text for each.
+fn catalog_tables(service: &ServiceDef) -> String {
+    let entries = |key: &str, texts: Vec<String>| {
+        if texts.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "  \"{key}\" to listOf<String>({}),\n",
+                texts
+                    .iter()
+                    .map(|text| kotlin_quoted(text))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    };
+    let groups = service
+        .groups
+        .iter()
+        .map(|group| {
+            group.description.as_ref().map_or_else(
+                || format!("{{\"name\":{}}}", ts_quoted(&group.name)),
+                |description| {
+                    format!(
+                        "{{\"description\":{},\"name\":{}}}",
+                        ts_quoted(description),
+                        ts_quoted(&group.name)
+                    )
+                },
+            )
+        })
+        .collect();
+    let tool_groups = service
+        .operations
+        .iter()
+        .filter(|operation| operation.is_mcp_tool())
+        .filter_map(|operation| {
+            let (group, _) = operation.mcp.group.as_ref()?;
+            Some(format!(
+                "{{\"group\":{},\"tool\":{}}}",
+                ts_quoted(group),
+                ts_quoted(operation.mcp_tool_name())
+            ))
+        })
+        .collect();
+    let tool_scopes = ScopeTable::of(service)
+        .tools
+        .iter()
+        .map(|(tool, scopes)| {
+            format!(
+                "{{\"scopes\":[{}],\"tool\":{}}}",
+                scopes
+                    .iter()
+                    .map(|scope| ts_quoted(scope))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                ts_quoted(tool)
+            )
+        })
+        .collect();
+    format!(
+        "{}{}{}",
+        entries("groups", groups),
+        entries("toolGroups", tool_groups),
+        entries("toolScopes", tool_scopes)
+    )
+}
+
 fn pascal(operation: &OperationDef) -> String {
     RenameRule::PascalCase.apply_to_field(&written(&operation.ident))
 }
@@ -2850,15 +3523,19 @@ pub fn emit(declared: &ServiceDef) -> Vec<String> {
         }
     };
     let tools = service.operations.iter().any(OperationDef::is_mcp_tool);
+    let grouped = !service.groups.is_empty();
+    let shaped_fill = |template: &str| fill(&shaped(template, grouped), &prefix, &named, &fields);
     let mut published = vec![
-        fill(CATALOG, &prefix, &named, &fields).replace(
-            CAPABILITIES_MARKER,
-            &capabilities_literal(service, &held, skilled(service)),
-        ),
+        fill(CATALOG, &prefix, &named, &fields)
+            .replace(
+                CAPABILITIES_MARKER,
+                &capabilities_literal(service, &held, skilled(service)),
+            )
+            .replace("@MCP_GROUPING@", &catalog_tables(service)),
         filled_when(service.skills.is_some(), SKILL_FILES),
         filled_when(tools, WRAPPED).replace("@WRAPPED_MAP@", &tool_entries(service)),
-        fill(ENDPOINT, &prefix, &named, &fields),
-        fill(PROTOCOL, &prefix, &named, &fields),
+        shaped_fill(ENDPOINT),
+        shaped_fill(PROTOCOL),
         filled_when(
             service
                 .operations
@@ -2866,16 +3543,16 @@ pub fn emit(declared: &ServiceDef) -> Vec<String> {
                 .any(|operation| operation.is_mcp_tool() && puts_headers(operation)),
             PUT,
         ),
-        fill(PROTOCOL_TAIL, &prefix, &named, &fields),
-        fill(WRITER, &prefix, &named, &fields),
-        fill(SERVING, &prefix, &named, &fields),
+        shaped_fill(PROTOCOL_TAIL),
+        shaped_fill(WRITER),
+        shaped_fill(SERVING),
         receiving_text(service, &prefix, &named, &fields),
         asking_text(service, &prefix, &named, &fields),
         blocks_text(service, &prefix, &named, &fields),
         route(service, &held, &prefix, &named, &fields),
-        fill(DISPATCHERS, &prefix, &named, &fields),
-        fill(HTTP, &prefix, &named, &fields)
-            .replace("@SCOPES@", &scopes_table(&ScopeTable::of(service))),
+        shaped_fill(DISPATCHERS),
+        shaped_fill(HTTP).replace("@SCOPES@", &scopes_table(&ScopeTable::of(service))),
+        group_text(grouped, &prefix, &named, &fields),
     ];
     published.retain(|text| !text.is_empty());
     published.extend(kotlin_declarations());
