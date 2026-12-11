@@ -1349,7 +1349,7 @@ fn serve_fns(grouped: bool) -> TokenStream {
             MakeCtx: ::core::ops::FnOnce(McpCall) -> Ctx + ::core::marker::Send,
             Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
-            Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+            Changes: McpChanges,
         {
             serve_core(text, server, ctx, host, route, changes, true).await
         }
@@ -1367,7 +1367,7 @@ fn serve_fns(grouped: bool) -> TokenStream {
             MakeCtx: ::core::ops::FnOnce(McpCall) -> Ctx + ::core::marker::Send,
             Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
-            Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+            Changes: McpChanges,
         {
             let request = match #started {
                 ::core::result::Result::Ok(request) => request,
@@ -1445,7 +1445,7 @@ fn answer(contract: &Ident, grouped: bool) -> TokenStream {
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
             Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
-            Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+            Changes: McpChanges,
         {
             answer_core(text, svc, ctx, writer, in_flight, changes, true).await
         }
@@ -1464,7 +1464,7 @@ fn answer(contract: &Ident, grouped: bool) -> TokenStream {
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
             Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             W: McpEventWriter + ::core::marker::Sync,
-            Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+            Changes: McpChanges,
         {
             let request = match #started {
                 ::core::result::Result::Ok(request) => request,
@@ -1574,7 +1574,7 @@ fn answer_http_fns(contract: &Ident, grouped: bool) -> TokenStream {
             Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Stream: McpHttpStream + ::core::marker::Sync,
-            Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+            Changes: McpChanges,
         {
             answer_http_core(&McpHttpAsk { request, settings, stream }, svc, admit, changes, true).await
         }
@@ -1591,7 +1591,7 @@ fn answer_http_fns(contract: &Ident, grouped: bool) -> TokenStream {
             Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Stream: McpHttpStream + ::core::marker::Sync,
-            Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+            Changes: McpChanges,
         {
             let McpHttpAsk { request, settings, stream } = *ask;
             if let ::core::result::Result::Err(refused) = before_admit(request, settings) {
@@ -2247,7 +2247,7 @@ fn http_serving(grouped: bool) -> TokenStream {
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Admit: ::core::marker::Send + ::core::marker::Sync,
             Stream: McpHttpStream + ::core::marker::Sync,
-            Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+            Changes: McpChanges,
         {
             serve_http_core(&McpHttpAsk { request, settings, stream }, server, admit, route, changes, true).await
         }
@@ -2265,7 +2265,7 @@ fn http_serving(grouped: bool) -> TokenStream {
             Admit: ::core::ops::AsyncFn(&McpHttpRequest, McpCall) -> ::core::result::Result<McpAdmitted<Ctx>, McpDenied>,
             Admit: ::core::marker::Send + ::core::marker::Sync,
             Stream: McpHttpStream + ::core::marker::Sync,
-            Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+            Changes: McpChanges,
         {
             let McpHttpAsk { request, settings, stream } = *ask;
             if let ::core::result::Result::Err(refused) = before_admit(request, settings) {

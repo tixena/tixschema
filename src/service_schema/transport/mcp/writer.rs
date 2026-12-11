@@ -86,6 +86,15 @@ pub(super) fn types(grouped: bool) -> TokenStream {
         }
 
         #call
+
+        /// The call of a request that carries no `progressToken` and that no client cancels, for a
+        /// test that builds a `Ctx`.
+        impl ::core::default::Default for McpCall {
+            fn default() -> Self {
+                Self::new(::core::option::Option::None)
+            }
+        }
+
         #driven
         #in_flight
         #event_stream
