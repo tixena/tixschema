@@ -6,7 +6,8 @@ use crate::groups::{Library, LookupError, LookupReply, LookupRequest};
 use crate::lookup_mcp::{
     self, McpChange, McpClock, McpGroupState as _, McpGrouped, McpMemoryGroupState,
 };
-use crate::support::{Lines, Tasks, block_on, call, id, request};
+use crate::support::{Lines, Recorded, Tasks, block_on, call, id, request};
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::task::Wake;
 use core::future::{Future, ready};
@@ -18,12 +19,24 @@ use core::task::{Context, Poll, Waker};
 use serde_json::{Value, json};
 use std::panic::catch_unwind;
 
+const LIBRARY: lookup_mcp::McpEndpoint = lookup_mcp::McpEndpoint::new(
+    &[crate::LookupServiceSchema::MCP_NAMES],
+    &[lookup_mcp::catalog],
+    &[crate::LookupServiceSchema::MCP_GROUPS],
+);
+
 const MINUTE: u64 = 60_000;
 
 type Groups = McpMemoryGroupState<&'static str, fn(&Member) -> &'static str, Moved>;
 
 type Source<'state> =
     lookup_mcp::McpGroupChanges<'state, &'static str, fn(&Member) -> &'static str, Moved>;
+
+/// A context that holds the call of its request, as an application's may.
+struct Calling {
+    call: lookup_mcp::McpCall,
+    name: &'static str,
+}
 
 #[derive(Default)]
 struct Counted(AtomicUsize);
@@ -42,6 +55,9 @@ struct Moved {
 }
 
 struct Named(&'static str);
+
+/// A source of changes an application writes: it yields what it was built with, then ends.
+struct Scripted(VecDeque<McpChange>);
 
 impl LookupService<Member> for Library {
     fn get_version(
@@ -89,6 +105,12 @@ impl Moved {
     }
 }
 
+impl lookup_mcp::McpChanges for Scripted {
+    fn next_change(&mut self) -> impl Future<Output = Option<McpChange>> {
+        ready(self.0.pop_front())
+    }
+}
+
 impl Wake for Counted {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -120,12 +142,36 @@ fn on(ctx: &Member) -> Vec<String> {
     block_on(ctx.groups.enabled(ctx)).unwrap()
 }
 
+fn listen() -> Value {
+    request(
+        &id(1),
+        "subscriptions/listen",
+        json!({ "notifications": { "toolsListChanged": true } }),
+    )
+}
+
 fn poll_next(source: &mut Source<'_>, waker: &Waker) -> Poll<Option<McpChange>> {
     pin!(source.next()).poll(&mut Context::from_waker(waker))
 }
 
 fn ready_change() -> Poll<Option<McpChange>> {
     Poll::Ready(Some(McpChange::ToolsListChanged))
+}
+
+fn posted() -> lookup_mcp::McpHttpRequest {
+    lookup_mcp::McpHttpRequest::new(
+        "POST".to_owned(),
+        "/mcp".to_owned(),
+        Vec::new(),
+        listen().to_string().into_bytes(),
+    )
+}
+
+fn spawned<Task>(task: Task) -> Task
+where
+    Task: Future + Send + 'static,
+{
+    task
 }
 
 fn state(expiry_minutes: u32) -> (Arc<Groups>, Moved) {
@@ -388,19 +434,13 @@ fn the_state_manager_drives_the_tool_list_and_announces_the_change_to_a_listenin
     let (groups, _clock) = state(30);
     let ana = member(&groups, "ana");
     let luis = member(&groups, "luis");
-    let listen = request(
-        &id(1),
-        "subscriptions/listen",
-        json!({ "notifications": { "toolsListChanged": true } }),
-    );
     let lines = Lines::default();
     let in_flight = lookup_mcp::McpInFlight::default();
-    let mut changes = groups.changes(&ana);
-    let mut source = async || changes.next().await;
+    let mut source = groups.changes(&ana);
     let mut tasks = Tasks::default();
     tasks.spawn(async {
         let answered = lookup_mcp::answer_listening(
-            &listen.to_string(),
+            &listen().to_string(),
             &Library::default(),
             |_call| ana.clone(),
             &lines,
@@ -473,4 +513,151 @@ fn the_waker_of_a_dropped_source_is_not_woken_while_another_source_lives() {
     switch(&ana, "lookups", true);
     assert_eq!(woken(&dropped_counter), 0);
     assert_eq!(woken(&kept_counter), 1);
+}
+
+#[test]
+fn a_closure_over_the_source_of_the_state_manager_is_a_source_too() {
+    let (groups, _clock) = state(30);
+    let ana = member(&groups, "ana");
+    let lines = Lines::default();
+    let in_flight = lookup_mcp::McpInFlight::default();
+    let mut changes = groups.changes(&ana);
+    let mut source = async || changes.next().await;
+    let mut tasks = Tasks::default();
+    tasks.spawn(async {
+        lookup_mcp::answer_listening(
+            &listen().to_string(),
+            &Library::default(),
+            |_call| ana.clone(),
+            &lines,
+            &in_flight,
+            &mut source,
+        )
+        .await;
+    });
+    tasks.run_until_idle();
+    switch(&ana, "lookups", true);
+    tasks.run_until_idle();
+    assert_eq!(lines.written().len(), 2);
+}
+
+#[test]
+fn a_source_the_application_writes_is_handed_in_as_it_is() {
+    let (groups, _clock) = state(30);
+    let ana = member(&groups, "ana");
+    let lines = Lines::default();
+    let mut source = Scripted(VecDeque::from([McpChange::ToolsListChanged]));
+    let answered = block_on(lookup_mcp::answer_listening(
+        &listen().to_string(),
+        &Library::default(),
+        |_call| ana.clone(),
+        &lines,
+        &lookup_mcp::McpInFlight::default(),
+        &mut source,
+    ));
+    assert!(answered.is_some());
+    let written = lines.written();
+    assert_eq!(written.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&written[1]).unwrap()["method"],
+        "notifications/tools/list_changed"
+    );
+}
+
+#[test]
+fn the_futures_of_the_listening_entry_points_are_send_with_a_source_handed_in() {
+    drop(spawned(async move {
+        let (groups, _clock) = state(30);
+        let ana = member(&groups, "ana");
+        let mut source = groups.changes(&ana);
+        lookup_mcp::answer_listening(
+            &listen().to_string(),
+            &Library::default(),
+            |_call| ana.clone(),
+            &Lines::default(),
+            &lookup_mcp::McpInFlight::default(),
+            &mut source,
+        )
+        .await
+    }));
+    drop(spawned(async move {
+        let (groups, _clock) = state(30);
+        let ana = member(&groups, "ana");
+        let library = Library::default();
+        let mut source = groups.changes(&ana);
+        lookup_mcp::serve_listening(
+            &listen().to_string(),
+            &lookup_mcp::McpServer::new(&LIBRARY, None, "Library"),
+            |_call| ana.clone(),
+            lookup_mcp::McpHost::new(&lookup_mcp::McpInFlight::default(), &Lines::default()),
+            &|ctx: &Member, part, method: &str, params: &Value| {
+                let held = library.clone();
+                Box::pin(async move {
+                    match part {
+                        0 => lookup_mcp::route(method, params, &held, ctx).await,
+                        _ => None,
+                    }
+                })
+            },
+            &mut source,
+        )
+        .await
+    }));
+    drop(spawned(async move {
+        let (groups, _clock) = state(30);
+        let ana = member(&groups, "ana");
+        let settings = lookup_mcp::McpHttpSettings::new(&[], None);
+        let mut source = groups.changes(&ana);
+        lookup_mcp::answer_http_listening(
+            &posted(),
+            &settings,
+            &Recorded::default(),
+            &Library::default(),
+            async move |_request: &lookup_mcp::McpHttpRequest, _call: lookup_mcp::McpCall| {
+                Ok::<_, lookup_mcp::McpDenied>(lookup_mcp::McpAdmitted::new(ana.clone()))
+            },
+            &mut source,
+        )
+        .await
+    }));
+    drop(spawned(async move {
+        let (groups, _clock) = state(30);
+        let ana = member(&groups, "ana");
+        let library = Library::default();
+        let settings = lookup_mcp::McpHttpSettings::new(&[], None);
+        let mut source = Scripted(VecDeque::new());
+        lookup_mcp::serve_http_listening(
+            &posted(),
+            &settings,
+            &Recorded::default(),
+            &lookup_mcp::McpServer::new(&LIBRARY, None, "Library"),
+            async move |_request: &lookup_mcp::McpHttpRequest, _call: lookup_mcp::McpCall| {
+                Ok::<_, lookup_mcp::McpDenied>(lookup_mcp::McpAdmitted::new(ana.clone()))
+            },
+            &|ctx: &Member, part, method: &str, params: &Value| {
+                let held = library.clone();
+                Box::pin(async move {
+                    match part {
+                        0 => lookup_mcp::route(method, params, &held, ctx).await,
+                        _ => None,
+                    }
+                })
+            },
+            &mut source,
+        )
+        .await
+    }));
+}
+
+#[test]
+fn a_test_builds_the_call_its_context_holds() {
+    let groups = McpMemoryGroupState::new(30, |ctx: &Calling| ctx.name);
+    let ana = Calling {
+        call: lookup_mcp::McpCall::default(),
+        name: "ana",
+    };
+    block_on(groups.set(&ana, "lookups", true)).unwrap();
+    assert_eq!(block_on(groups.enabled(&ana)).unwrap(), ["lookups"]);
+    assert!(!ana.call.cancelled());
+    ana.call.progress(1.0, None, None);
 }

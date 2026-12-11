@@ -368,6 +368,17 @@ fn memory_changes() -> TokenStream {
             }
         }
 
+        impl<Key, Read, Clock> McpChanges for McpGroupChanges<'_, Key, Read, Clock>
+        where
+            Key: ::core::clone::Clone + ::core::cmp::Eq + ::core::hash::Hash + ::core::marker::Send + ::core::marker::Sync,
+            Read: ::core::marker::Sync,
+            Clock: ::core::marker::Sync,
+        {
+            fn next_change(&mut self) -> impl ::core::future::Future<Output = ::core::option::Option<McpChange>> {
+                self.next()
+            }
+        }
+
         impl<Key, Read, Clock> ::core::ops::Drop for McpGroupChanges<'_, Key, Read, Clock>
         where
             Key: ::core::clone::Clone + ::core::cmp::Eq + ::core::hash::Hash,
