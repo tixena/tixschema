@@ -4,7 +4,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 
-/// The type the application's source of changes yields.
+/// The type the application's source of changes yields, and the trait of the source.
 pub(super) fn types() -> TokenStream {
     quote! {
         /// What the application's source of changes hands to a `subscriptions/listen` stream.
@@ -25,6 +25,24 @@ pub(super) fn types() -> TokenStream {
             },
             /// Keeps an event stream open: the comment line `:` on HTTP, nothing on stdio.
             KeepAlive,
+        }
+
+        /// The application's source of changes, which a listening entry point asks for the next
+        /// change until it answers `None`. Every `AsyncFnMut() -> Option<McpChange>` closure is
+        /// one; a type that implements it is handed in as `&mut source`, and a future that awaits
+        /// the entry point is `Send` where the future of its `next_change` is.
+        pub trait McpChanges {
+            /// The next change, or `None` to end the stream.
+            fn next_change(&mut self) -> impl ::core::future::Future<Output = ::core::option::Option<McpChange>>;
+        }
+
+        impl<Made> McpChanges for Made
+        where
+            Made: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+        {
+            fn next_change(&mut self) -> impl ::core::future::Future<Output = ::core::option::Option<McpChange>> {
+                self()
+            }
         }
     }
 }
@@ -149,7 +167,7 @@ pub(super) fn streaming(grouped: bool) -> TokenStream {
             changes: &mut Changes,
         ) -> ::core::option::Option<::core::result::Result<::serde_json::Value, ::serde_json::Value>>
         where
-            Changes: ::core::ops::AsyncFnMut() -> ::core::option::Option<McpChange>,
+            Changes: McpChanges,
         {
             let id = &request["id"];
             let agreed = match requested_filter(&request["params"]) {
@@ -169,7 +187,7 @@ pub(super) fn streaming(grouped: bool) -> TokenStream {
                 .map(|ids| ids.iter().filter_map(|id| id.as_str().map(::std::borrow::ToOwned::to_owned)).collect())
                 .unwrap_or_default();
             loop {
-                let mut next = ::core::pin::pin!(changes());
+                let mut next = ::core::pin::pin!(changes.next_change());
                 let change = ::core::future::poll_fn(|cx| {
                     if call.cancelled() {
                         return ::core::task::Poll::Ready(::core::option::Option::None);
