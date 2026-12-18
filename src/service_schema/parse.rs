@@ -547,6 +547,9 @@ pub struct McpDirective {
     pub content: Option<proc_macro2::Span>,
     /// `destructive = <bool>`: the tool's `destructiveHint`.
     pub destructive: Option<bool>,
+    /// `files = ["..."]`: the files of the skill the operation writes other than `SKILL.md`, each
+    /// a path relative to the skill's root, with the span of its literal.
+    pub files: Vec<(String, proc_macro2::Span)>,
     /// `group = "<name>"`: the group the tool is in, with the span of its literal.
     pub group: Option<(String, proc_macro2::Span)>,
     /// `header(<argument> = "<Header-Name>")`: each argument marked `x-mcp-header`, with the
@@ -1094,10 +1097,8 @@ fn read_mcp_directive(
             read.resource = Some(read_mcp_resource(&inner, operation)?);
             return Ok(());
         }
-        if inner.path.is_ident("skill") {
-            let name = inner.value()?.parse::<LitStr>()?;
-            read.skill = Some((name.value(), name.span()));
-            return Ok(());
+        if inner.path.is_ident("skill") || inner.path.is_ident("files") {
+            return read_mcp_skill(&inner, operation, read);
         }
         if inner.path.is_ident("mime_type") {
             read.mime_type = Some(non_empty_mcp_text(&inner, operation, "mime_type")?);
@@ -1249,6 +1250,41 @@ fn mcp_scopes(
     Ok(written
         .iter()
         .map(|scope| (scope.value(), scope.span()))
+        .collect())
+}
+
+/// Reads `skill = "<name>"` or `files = ["..."]` of an operation that writes a skill.
+fn read_mcp_skill(
+    inner: &ParseNestedMeta<'_>,
+    operation: &Ident,
+    read: &mut McpDirective,
+) -> Result<(), syn::Error> {
+    if inner.path.is_ident("files") {
+        read.files = mcp_files(inner, operation)?;
+        return Ok(());
+    }
+    let name = inner.value()?.parse::<LitStr>()?;
+    read.skill = Some((name.value(), name.span()));
+    Ok(())
+}
+
+fn mcp_files(
+    inner: &ParseNestedMeta<'_>,
+    operation: &Ident,
+) -> Result<Vec<(String, proc_macro2::Span)>, syn::Error> {
+    if !inner.input.peek(Token![=]) {
+        return Err(inner.error(format!(
+            "service_schema: operation `{operation}` writes `files` in `mcp(...)` with no list\n       \
+             write `files = [\"references/checklist.md\"]`"
+        )));
+    }
+    let stream = inner.value()?;
+    let content;
+    syn::bracketed!(content in stream);
+    let written = content.parse_terminated(<LitStr as Parse>::parse, Token![,])?;
+    Ok(written
+        .iter()
+        .map(|file| (file.value(), file.span()))
         .collect())
 }
 
@@ -1437,7 +1473,7 @@ fn unknown_mcp_key_message(operation: &Ident) -> String {
          update = \"<operation>\")`, \
          `completes(resource = \"<operation>\", parameter = \"<argument>\")` or \
          `completes(prompt = \"<operation>\", parameter = \"<argument>\")`, `ttl_ms`, \
-         `cache_scope`, `skill`, `group = \"...\"`, `content` and `interview(arm = \"<Arm>\", answers = <argument>)` or \
+         `cache_scope`, `skill`, `files = [\"...\"]`, `group = \"...\"`, `content` and `interview(arm = \"<Arm>\", answers = <argument>)` or \
          `interview(arm = \"<Arm>\", url)`"
     )
 }

@@ -52,6 +52,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
     let protocol = protocol();
     let answers = answers();
     let discovery = discovery();
+    let skill_listing = skill_listing();
     let serving = serving(&module, grouped);
     let routing = routing(grouped);
     let answer = answer(contract, grouped);
@@ -65,6 +66,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
     let grouping_types = grouped.then(groups::types);
     let grouping_memory = grouped.then(groups::memory);
     let grouping_functions = grouped.then(|| groups::functions(&module));
+    let digest = (grouped || !skills::dynamic(service).is_empty()).then(skills::digest_fn);
     let refusal_type = if service.operations.is_empty() {
         TokenStream::new()
     } else {
@@ -94,6 +96,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 #listing
                 #answers
                 #discovery
+                #skill_listing
                 #serving
                 #routing
                 #serve_stream
@@ -108,6 +111,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 #listen_functions
                 #listen_streaming
                 #grouping_functions
+                #digest
             };
         }
     }
@@ -233,9 +237,10 @@ fn route(
     .then(|| resources::helpers(held));
     let task_helpers = tasks::any(service).then(tasks::helpers);
     let task_arms = tasks::arms(service, module);
-    let skill_reads = skills::read_blocks(service, schema, module);
-    let skill_get = skills::get_arm(service, schema);
-    let reads = resources::read_arm(held, module, &skill_reads);
+    let skill_parts = skills::parts(service, module, schema, contract);
+    let (skill_get, skill_list) = (skill_parts.get, skill_parts.list);
+    let skill_functions = skill_parts.functions;
+    let reads = resources::read_arm(held, module, &skill_parts.reads);
     let getting = prompts::get_arm(service, module);
     let listing = resources::list_arm(held, module);
     let completing = resources::complete_arm(held, service, module);
@@ -249,9 +254,11 @@ fn route(
         #blocks
         #resource_helpers
         #task_helpers
+        #skill_functions
 
         /// One request this service owns: `tools/call`, `resources/read`, `prompts/get`, its own
-        /// page of `resources/list` and `completion/complete`. `None` for a request it does not own,
+        /// page of `resources/list`, its own skills of `skills/list`, `skills/get` and
+        /// `completion/complete`. `None` for a request it does not own,
         /// otherwise the `result` object of the answer (`Ok`) or its JSON-RPC `error` object
         /// (`Err`).
         pub async fn route<Svc, Ctx>(
@@ -270,6 +277,7 @@ fn route(
                 #getting
                 #task_arms
                 #skill_get
+                #skill_list
                 #listing
                 #completing
                 _ => ::core::option::Option::None,
@@ -947,18 +955,77 @@ fn discovery() -> TokenStream {
                     items.extend(offered.iter().cloned());
                 }
             }
-            let dynamic = items.iter().any(|item| item["resources"] == "dynamic");
             ::serde_json::json!({
                 "resultType": "complete",
                 key: items,
-                "ttlMs": if dynamic { 0_u64 } else { LISTED_FOR_MS },
-                "cacheScope": if dynamic { "private" } else { "public" },
+                "ttlMs": LISTED_FOR_MS,
+                "cacheScope": "public",
             })
         }
     }
 }
 
 /// `listed_tools`, which only a module with no group writes: a group answers its own list.
+/// What `skills/list` answers once it is routed: whether it is, the skills of a service its route
+/// skips, and the answer that joins the services' skills.
+fn skill_listing() -> TokenStream {
+    quote! {
+
+        /// Whether a skill of the endpoint is built for each caller, so `skills/list` asks the
+        /// services: one an operation writes, whose files the catalog lists with no digest.
+        fn skills_per_caller(endpoint: &McpEndpoint) -> bool {
+            endpoint.catalogs().iter().any(|catalog| {
+                catalog()["skills"].as_array().is_some_and(|skills| {
+                    skills.iter().any(|skill| {
+                        skill["resources"]
+                            .as_array()
+                            .is_some_and(|files| files.iter().any(|file| file.get("digest").is_none()))
+                    })
+                })
+            })
+        }
+
+        /// The skills of `catalog` whose every file it lists with a digest: what a service the
+        /// application does not route lists, so a skill built for the caller is never listed
+        /// without one.
+        fn complete_skills(catalog: &::serde_json::Value) -> ::std::vec::Vec<::serde_json::Value> {
+            catalog["skills"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|skill| {
+                    skill["resources"]
+                        .as_array()
+                        .is_some_and(|files| files.iter().all(|file| file.get("digest").is_some()))
+                })
+                .cloned()
+                .collect()
+        }
+
+        /// `skills/list` once each service has answered its own skills, after `first` where the
+        /// endpoint lists one ahead of them: not cached where any is built for the caller.
+        fn skills_answered(
+            first: ::core::option::Option<::serde_json::Value>,
+            answers: ::std::vec::Vec<::serde_json::Value>,
+        ) -> ::serde_json::Value {
+            let mut per_caller = first.is_some();
+            let mut items: ::std::vec::Vec<::serde_json::Value> = first.into_iter().collect();
+            for answered in answers {
+                per_caller |= answered["perCaller"] == true;
+                if let ::core::option::Option::Some(::serde_json::Value::Array(skills)) = answered.get("skills") {
+                    items.extend(skills.iter().cloned());
+                }
+            }
+            ::serde_json::json!({
+                "resultType": "complete",
+                "skills": items,
+                "ttlMs": if per_caller { 0_u64 } else { LISTED_FOR_MS },
+                "cacheScope": if per_caller { "private" } else { "public" },
+            })
+        }
+    }
+}
+
 fn filtered_tools_list() -> TokenStream {
     quote! {
         /// The `tools/list` of the endpoint. Where `admit` gave the caller's scopes it leaves
@@ -990,12 +1057,12 @@ fn list_methods(grouped: bool) -> (TokenStream, TokenStream) {
     if grouped {
         (
             quote! { "tools/list" => return Begun::Routed(request), },
-            quote! { listed_skills(server.endpoint()) },
+            quote! { tools_listed(server.endpoint()) || skills_per_caller(server.endpoint()) },
         )
     } else {
         (
             quote! { "tools/list" => ::core::result::Result::Ok(listed_tools(server)), },
-            quote! { listed(server.endpoint(), "skills") },
+            quote! { skills_per_caller(server.endpoint()) },
         )
     }
 }
@@ -1010,7 +1077,7 @@ fn serving(module: &Ident, grouped: bool) -> TokenStream {
             quote! { text: &str, server: &McpServer<'_>, listens: bool },
         )
     };
-    let (tools_list, skills_list) = list_methods(grouped);
+    let (tools_list, skills_routed) = list_methods(grouped);
     let filtered_list = (!grouped).then(filtered_tools_list);
     quote! {
         #filtered_list
@@ -1040,7 +1107,8 @@ fn serving(module: &Ident, grouped: bool) -> TokenStream {
                     ::core::result::Result::Ok(listed(server.endpoint(), "resourceTemplates"))
                 }
                 "prompts/list" => ::core::result::Result::Ok(listed(server.endpoint(), "prompts")),
-                "skills/list" => ::core::result::Result::Ok(#skills_list),
+                "skills/list" if #skills_routed => return Begun::Routed(request),
+                "skills/list" => ::core::result::Result::Ok(listed(server.endpoint(), "skills")),
                 "resources/list" => return Begun::Routed(request),
                 "subscriptions/listen" if listens => return Begun::Routed(request),
                 method @ ("tasks/get" | "tasks/cancel" | "tasks/update") if tasked(server.endpoint()) => {
@@ -1212,6 +1280,7 @@ fn routing(grouped: bool) -> TokenStream {
             }
         }
     });
+    let skills_by_services = skills_by_services(grouped);
     quote! {
         /// What a message needs before a service is asked: `Ok` with the request that `route`
         /// is to answer, or `Err` with the answer it has already. A `notifications/cancelled`
@@ -1251,6 +1320,7 @@ fn routing(grouped: bool) -> TokenStream {
         {
             #by_groups
             let method = request["method"].as_str().unwrap_or_default();
+            #skills_by_services
             if method == "resources/list" {
                 let (start, own, first) = match listing_start(request, endpoint.catalogs().len()) {
                     ::core::result::Result::Ok(start) => start,
@@ -1289,6 +1359,43 @@ fn routing(grouped: bool) -> TokenStream {
             routed_text(request, answered, server)
         }
 
+    }
+}
+
+/// The `skills/list` of `put_to_services`: each service's skills through its route, and those of
+/// the catalog of a service the route skips.
+fn skills_by_services(grouped: bool) -> TokenStream {
+    let first_skill = first_skill(grouped, &quote! { endpoint });
+    quote! {
+            if method == "skills/list" {
+                let mut answers = ::std::vec::Vec::new();
+                for part in 0..endpoint.catalogs().len() {
+                    match route(ctx, part, method, &request["params"]).await {
+                        ::core::option::Option::Some(::core::result::Result::Ok(answered)) => answers.push(answered),
+                        ::core::option::Option::Some(::core::result::Result::Err(refused)) => {
+                            return ::core::option::Option::Some(::core::result::Result::Err(refused));
+                        }
+                        ::core::option::Option::None => {
+                            if let ::core::option::Option::Some(catalog) = endpoint.catalogs().get(part) {
+                                answers.push(::serde_json::json!({ "skills": complete_skills(&catalog()) }));
+                            }
+                        }
+                    }
+                }
+                return ::core::option::Option::Some(::core::result::Result::Ok(skills_answered(#first_skill, answers)));
+            }
+    }
+}
+
+/// The entry `skills/list` puts ahead of the services' skills: the skill of the groups, built for
+/// the caller, where the endpoint lists the groups' tools, and none in a module with no group.
+fn first_skill(grouped: bool, endpoint: &TokenStream) -> TokenStream {
+    if grouped {
+        quote! {
+            tools_listed(#endpoint).then(|| group_skill_entry(&held_groups(#endpoint, scopes)))
+        }
+    } else {
+        quote! { ::core::option::Option::None }
     }
 }
 
@@ -1501,6 +1608,7 @@ fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
             }
         }
     });
+    let first_skill = first_skill(grouped, &quote! { &ALONE });
     quote! {
         /// `put_to_services` for this service alone.
         async fn put_to_service<Svc, Ctx>(
@@ -1515,6 +1623,16 @@ fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
         {
             #by_groups
             let method = request["method"].as_str().unwrap_or_default();
+            if method == "skills/list" {
+                let answers: ::std::vec::Vec<::serde_json::Value> = match route(method, &request["params"], svc, ctx).await {
+                    ::core::option::Option::Some(::core::result::Result::Ok(answered)) => ::std::vec![answered],
+                    ::core::option::Option::Some(::core::result::Result::Err(refused)) => {
+                        return ::core::option::Option::Some(::core::result::Result::Err(refused));
+                    }
+                    ::core::option::Option::None => ::std::vec::Vec::new(),
+                };
+                return ::core::option::Option::Some(::core::result::Result::Ok(skills_answered(#first_skill, answers)));
+            }
             if method == "resources/list" {
                 let (_start, own, first) = match listing_start(request, ALONE.catalogs().len()) {
                     ::core::result::Result::Ok(start) => start,

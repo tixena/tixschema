@@ -6,8 +6,8 @@ use crate::export_mcp;
 use crate::groups::{Caller, Library};
 use crate::lookup_mcp;
 use crate::support::{
-    Lines, METHOD_NOT_FOUND, assert_error, assert_result, assert_valid, block_on, id, request,
-    server_info,
+    Lines, METHOD_NOT_FOUND, assert_error, assert_result, assert_valid, block_on, digest_of, id,
+    request, server_info,
 };
 use crate::tests::{Archive, Reporting};
 use serde_json::{Value, json};
@@ -34,17 +34,6 @@ Some tools of this server are always in your list. The others are in groups, and
 
 const LOOKUPS_ROW: &str =
     "| `lookups` | Finds a document by its identifier. | `lookup-document` |\n";
-
-const ENTRY: fn() -> Value = || {
-    json!({
-        "frontmatter": {
-            "description": "How to find and turn on the tools of this server. Some of its tools are in groups that are off. Read this before you say that a tool is missing.",
-            "name": "mcp-tool-groups",
-        },
-        "resources": "dynamic",
-        "uri": SKILL_URI,
-    })
-};
 
 const SHELF_NAMES: &[(&str, &str)] = &[
     ("tool", "find-shelf"),
@@ -85,6 +74,24 @@ const BESIDE_FOLDER: lookup_mcp::McpEndpoint = lookup_mcp::McpEndpoint::new(
     &[lookup_mcp::catalog, export_mcp::catalog],
     &[crate::LookupServiceSchema::MCP_GROUPS, &[]],
 );
+
+/// The entry of the skill for a caller who reads `text`: its one file, with the digest and size of
+/// that text.
+fn entry_of(text: &str) -> Value {
+    json!({
+        "frontmatter": {
+            "description": "How to find and turn on the tools of this server. Some of its tools are in groups that are off. Read this before you say that a tool is missing.",
+            "name": "mcp-tool-groups",
+        },
+        "resources": [{ "digest": digest_of(text.as_bytes()), "size": text.len(), "uri": SKILL_URI }],
+        "uri": SKILL_URI,
+    })
+}
+
+/// The entry of the skill for the caller `alone` and `on` serve, who reads the `lookups` row.
+fn entry() -> Value {
+    entry_of(&text_with(&[LOOKUPS_ROW]))
+}
 
 /// The text of the skill with `rows` under the table's head.
 pub fn text_with(rows: &[&str]) -> String {
@@ -193,7 +200,7 @@ fn the_list_holds_the_entry_and_it_is_not_cached() {
                 "_meta": server_info("LookupService"),
                 "cacheScope": "private",
                 "resultType": "complete",
-                "skills": [ENTRY()],
+                "skills": [entry()],
                 "ttlMs": 0_u64,
             },
         })
@@ -208,7 +215,7 @@ fn the_skill_is_got_by_name_and_by_uri_and_is_not_cached() {
     ] {
         let answered = alone("skills/get", params);
         assert_valid("JSONRPCResultResponse", &answered);
-        assert_eq!(answered["result"]["skill"], ENTRY());
+        assert_eq!(answered["result"]["skill"], entry());
         assert_eq!(answered["result"]["ttlMs"], 0_u64);
         assert_eq!(answered["result"]["cacheScope"], "private");
         assert_eq!(answered["result"]["resultType"], "complete");
@@ -255,8 +262,10 @@ fn another_path_under_the_skill_is_not_found_as_a_file_no_skill_holds_is() {
     assert_error("JSONRPCErrorResponse", &answered);
 }
 
+/// The route of `on` answers the lookup service alone, so the export service's skills are those of
+/// its folder: the ones its operations write need its handlers to be read.
 #[test]
-fn the_entry_comes_first_and_the_skills_of_a_folder_follow_as_they_are_listed_today() {
+fn the_entry_comes_first_and_the_folder_skills_of_a_service_the_route_skips_follow() {
     let listed = on(&BESIDE_FOLDER, "skills/list", json!({}));
     let alone = {
         let text = block_on(export_mcp::answer(
@@ -269,12 +278,16 @@ fn the_entry_comes_first_and_the_skills_of_a_folder_follow_as_they_are_listed_to
         .unwrap();
         serde_json::from_str::<Value>(&text).unwrap()
     };
-    let mut expected = vec![ENTRY()];
+    let mut expected = vec![entry()];
     expected.extend(
         alone["result"]["skills"]
             .as_array()
             .unwrap()
             .iter()
+            .filter(|skill| {
+                ["code-review", "pack-parcels"]
+                    .contains(&skill["frontmatter"]["name"].as_str().unwrap())
+            })
             .cloned(),
     );
     assert_eq!(listed["result"]["skills"], json!(expected));

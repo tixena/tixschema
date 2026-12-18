@@ -1,12 +1,13 @@
 //! Skills: the folder a service ships and the skills its operations write at run time, through
 //! `skills/list`, `skills/get` and `resources/read`. Every read passes the official schema; the
-//! extension publishes none for the two skills methods.
+//! extension publishes none for the two skills methods. Every entry names each file of its skill
+//! with the digest and size of the bytes a read of it answers.
 
 use crate::ExportServiceSchema;
 use crate::export_mcp;
 use crate::support::{
     INTERNAL_ERROR, INVALID_PARAMS, LISTED_FOR_MS, Lines, assert_error, assert_result,
-    assert_valid, block_on, id, request, server_info,
+    assert_valid, block_on, digest_of, id, request, server_info,
 };
 use crate::tests::{Archive, Reporting};
 use serde_json::{Value, json};
@@ -23,10 +24,14 @@ const SEAL_DIGEST: &str = "sha256:b48a58f432cdfa61d362e41c68bb346b0b3eb3f763ebfd
 const RELEASE_NOTES: &str = "Writes the release notes of the caller's workspace: \"what changed\", from its latest changes.";
 
 fn ask(method: &str, params: Value) -> Value {
+    ask_of(&Archive::default(), method, params)
+}
+
+fn ask_of(archive: &Archive, method: &str, params: Value) -> Value {
     let asked = request(&id(1), method, params);
     block_on(export_mcp::answer(
         &asked.to_string(),
-        &Archive::default(),
+        archive,
         |_call| Reporting::new(|_done, _total, _message| {}, || false),
         &Lines::default(),
         &export_mcp::McpInFlight::default(),
@@ -70,11 +75,44 @@ fn pack_parcels() -> Value {
     })
 }
 
+/// The bytes a read of `uri` answers: its text, or its blob decoded.
+fn read_bytes(uri: &str) -> Vec<u8> {
+    let content = &read(uri)["result"]["contents"][0];
+    content["text"].as_str().map_or_else(
+        || base64_decoded(content["blob"].as_str().unwrap()),
+        |text| text.as_bytes().to_vec(),
+    )
+}
+
+fn base64_decoded(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut bits, mut held, mut bytes) = (0_u32, 0_u32, Vec::new());
+    for letter in text.bytes().filter(|letter| *letter != b'=') {
+        let at = ALPHABET.iter().position(|known| *known == letter).unwrap();
+        bits = (bits << 6_u32) | u32::try_from(at).unwrap();
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            bytes.push(u8::try_from((bits >> held) & 0xff).unwrap());
+        }
+    }
+    bytes
+}
+
+/// The manifest entry of the file at `uri`: the digest and size of what a read of it answers.
+fn listed_file(uri: &str) -> Value {
+    let bytes = read_bytes(uri);
+    json!({ "uri": uri, "digest": digest_of(&bytes), "size": bytes.len() })
+}
+
 fn release_notes() -> Value {
     json!({
         "uri": "skill://release-notes/SKILL.md",
         "frontmatter": { "name": "release-notes", "description": RELEASE_NOTES },
-        "resources": "dynamic",
+        "resources": [
+            listed_file("skill://release-notes/SKILL.md"),
+            listed_file("skill://release-notes/references/changes.md"),
+        ],
     })
 }
 
@@ -85,7 +123,10 @@ fn workspace_figures() -> Value {
             "name": "workspace-figures",
             "description": "Writes the figures of the caller's workspace.",
         },
-        "resources": "dynamic",
+        "resources": [
+            listed_file("skill://workspace-figures/SKILL.md"),
+            listed_file("skill://workspace-figures/figures.bin"),
+        ],
     })
 }
 
@@ -270,7 +311,12 @@ fn a_dynamic_skill_that_answers_bytes_reads_as_a_blob() {
 
 #[test]
 fn a_declared_error_is_32602_with_the_errors_json_and_a_panic_is_32603() {
-    let missing = read("skill://release-notes/references/missing.md");
+    let failing = Archive {
+        failing_file: Some("references/changes.md"),
+        ..Archive::default()
+    };
+    let uri = json!({ "uri": "skill://release-notes/references/changes.md" });
+    let missing = ask_of(&failing, "resources/read", uri.clone());
     assert_eq!(missing["error"]["code"], INVALID_PARAMS);
     assert_eq!(
         missing["error"]["data"],
@@ -278,9 +324,97 @@ fn a_declared_error_is_32602_with_the_errors_json_and_a_panic_is_32603() {
     );
     assert_error("JSONRPCErrorResponse", &missing);
 
-    let panicked = read("skill://release-notes/panic");
+    let panicking = Archive {
+        panicking_file: Some("references/changes.md"),
+        ..Archive::default()
+    };
+    let panicked = ask_of(&panicking, "resources/read", uri);
     assert_eq!(panicked["error"]["code"], INTERNAL_ERROR);
     assert_error("JSONRPCErrorResponse", &panicked);
+}
+
+#[test]
+fn a_file_the_skill_does_not_list_is_not_found_and_reaches_no_handler() {
+    let archive = Archive::default();
+    for uri in [
+        "skill://release-notes/references/missing.md",
+        "skill://release-notes/../code-review/SKILL.md",
+        "skill://release-notes/",
+    ] {
+        let answered = ask_of(&archive, "resources/read", json!({ "uri": uri }));
+        assert_eq!(answered["error"]["code"], INVALID_PARAMS, "{uri}");
+        assert_eq!(
+            answered["error"]["message"], "Skill file not found",
+            "{uri}"
+        );
+        assert_error("JSONRPCErrorResponse", &answered);
+    }
+    assert!(archive.reached.lock().unwrap().is_empty());
+}
+
+#[test]
+fn every_listed_digest_and_size_are_those_of_the_bytes_a_read_answers() {
+    let listed = ask("skills/list", json!({}));
+    let skills = listed["result"]["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 4);
+    for skill in skills {
+        let files = skill["resources"].as_array().unwrap();
+        assert_eq!(files[0]["uri"], skill["uri"], "SKILL.md is listed first");
+        for file in files {
+            assert_eq!(*file, listed_file(file["uri"].as_str().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn a_read_that_fails_while_listing_is_32603_to_the_list_and_to_get() {
+    for archive in [
+        Archive {
+            failing_file: Some("references/changes.md"),
+            ..Archive::default()
+        },
+        Archive {
+            panicking_file: Some("SKILL.md"),
+            ..Archive::default()
+        },
+    ] {
+        for (method, params) in [
+            ("skills/list", json!({})),
+            ("skills/get", json!({ "name": "release-notes" })),
+        ] {
+            let answered = ask_of(&archive, method, params);
+            assert_eq!(answered["error"]["code"], INTERNAL_ERROR, "{method}");
+            assert_error("JSONRPCErrorResponse", &answered);
+        }
+    }
+    let failing = Archive {
+        failing_file: Some("references/changes.md"),
+        ..Archive::default()
+    };
+    let answered = ask_of(&failing, "skills/list", json!({}));
+    assert_eq!(
+        answered["error"]["message"],
+        "The skills could not be read."
+    );
+    assert_eq!(
+        answered["error"]["data"],
+        json!({ "errorCode": "not-found" })
+    );
+}
+
+#[test]
+fn a_listing_reads_each_file_of_an_operation_skill_once() {
+    let archive = Archive::default();
+    ask_of(&archive, "skills/list", json!({}));
+    assert_eq!(
+        *archive.reached.lock().unwrap(),
+        [
+            "workspace-figures SKILL.md",
+            "workspace-figures figures.bin",
+            "release-notes SKILL.md",
+            "release-notes references/changes.md",
+        ]
+    );
 }
 
 #[test]

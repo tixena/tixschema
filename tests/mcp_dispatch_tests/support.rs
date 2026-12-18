@@ -9,6 +9,7 @@ use crate::{
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::task::Wake;
+use core::fmt::Write as _;
 use core::future::{Future, poll_fn, ready};
 use core::pin::{Pin, pin};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -337,6 +338,17 @@ impl<'tasks> Tasks<'tasks> {
     }
 }
 /// The identifier of a request.
+/// `sha256:` and the SHA-256 of `bytes` in lowercase hex, as a skill's listing names a file.
+pub fn digest_of(bytes: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::from("sha256:"), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
 pub fn id(number: u64) -> Value {
     Value::from(number)
 }

@@ -310,7 +310,7 @@ fn a_key_the_group_does_not_take_is_refused_naming_the_operation() {
              update = \"<operation>\")`, \
              `completes(resource = \"<operation>\", parameter = \"<argument>\")` or \
              `completes(prompt = \"<operation>\", parameter = \"<argument>\")`, `ttl_ms`, \
-             `cache_scope`, `skill`, `group = \"...\"`, `content` and `interview(arm = \"<Arm>\", answers = <argument>)` or \
+             `cache_scope`, `skill`, `files = [\"...\"]`, `group = \"...\"`, `content` and `interview(arm = \"<Arm>\", answers = <argument>)` or \
              `interview(arm = \"<Arm>\", url)`"
                 .to_owned()
         ]

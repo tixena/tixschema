@@ -23,14 +23,14 @@ sinks_to!(mcp_lesson_dispatcher);
 #[service_schema(transports = ["mcp"], mcp(skills = "tests/mcp_skills"))]
 pub trait LessonService<Ctx> {
     /// Writes the figures of the caller's workspace.
-    #[service_schema_op(mcp(skill = "workspace-figures"))]
+    #[service_schema_op(mcp(skill = "workspace-figures", files = ["figures.bin"]))]
     async fn figures_skill(&self, ctx: &Ctx, path: String) -> Result<(Vec<u8>, String), BookError>;
 
     /// Answers how many pages one lesson has.
     async fn get_lesson(&self, ctx: &Ctx, req: BookRequest) -> Result<BookInfo, BookError>;
 
     /// Writes the release notes of the caller's workspace: "what changed", from its latest changes.
-    #[service_schema_op(mcp(skill = "release-notes"))]
+    #[service_schema_op(mcp(skill = "release-notes", files = ["references/changes.md"]))]
     async fn release_notes_skill(&self, ctx: &Ctx, path: String) -> Result<String, BookError>;
 }
 
@@ -176,12 +176,12 @@ fn read_rows() -> Vec<Row> {
             "skill://release-notes/references/changes.md",
         ),
         read(
-            "a file a written skill declines",
+            "a file a written skill does not list",
             17,
             "skill://release-notes/references/missing.md",
         ),
         read(
-            "a file a written skill comes apart on",
+            "a path a written skill does not list",
             18,
             "skill://release-notes/panic",
         ),

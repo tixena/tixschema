@@ -601,12 +601,14 @@ fn skill() -> TokenStream {
     let description = SKILL_DESCRIPTION;
     let head = skill_head();
     quote! {
-        /// The entry of `skills/list` for the skill that teaches the groups.
-        fn group_skill_entry() -> ::serde_json::Value {
+        /// The entry of `skills/list` for the skill that teaches the groups, to the caller whose
+        /// groups are `held`: its one file, with the digest and size of the text that caller reads.
+        fn group_skill_entry(held: &[HeldGroup]) -> ::serde_json::Value {
+            let text = group_skill_text(held);
             ::serde_json::json!({
+                "frontmatter": { "description": #description, "name": #name },
+                "resources": [{ "digest": skill_digest(text.as_bytes()), "size": text.len(), "uri": #uri }],
                 "uri": #uri,
-                "frontmatter": { "name": #name, "description": #description },
-                "resources": "dynamic",
             })
         }
 
@@ -648,7 +650,7 @@ fn skill() -> TokenStream {
                 "skills/get" if names_group_skill(endpoint, params["name"].as_str().or(params["uri"].as_str())) => {
                     ::core::option::Option::Some(::serde_json::json!({
                         "resultType": "complete",
-                        "skill": group_skill_entry(),
+                        "skill": group_skill_entry(&held_groups(endpoint, scopes)),
                         "ttlMs": 0_u64,
                         "cacheScope": "private",
                     }))
@@ -667,19 +669,6 @@ fn skill() -> TokenStream {
                 }
                 _ => ::core::option::Option::None,
             }
-        }
-
-        /// `skills/list` of an endpoint with groups: the skill of the groups ahead of the rest.
-        fn listed_skills(endpoint: &McpEndpoint) -> ::serde_json::Value {
-            let mut listed = listed(endpoint, "skills");
-            if tools_listed(endpoint) {
-                if let ::core::option::Option::Some(items) = listed["skills"].as_array_mut() {
-                    items.insert(0, group_skill_entry());
-                }
-                listed["ttlMs"] = ::serde_json::json!(0_u64);
-                listed["cacheScope"] = ::serde_json::json!("private");
-            }
-            listed
         }
     }
 }

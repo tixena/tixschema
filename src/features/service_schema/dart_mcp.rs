@@ -32,6 +32,7 @@ use crate::service_schema::transport::mcp::groups::{
 };
 use crate::service_schema::transport::mcp::resources::Resourced;
 use core::fmt::Write as _;
+use core::iter::once;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
@@ -675,6 +676,13 @@ Object? _@P@McpSorted(Object? value) {
 String _@P@McpJson(Object? value) =>
     jsonEncode(_@P@McpSorted(jsonDecode(jsonEncode(value, toEncodable: _@P@McpEncodable))));
 
+/// Whether the skill whose entry is the JSON `text` is built for each caller: an operation writes
+/// it, and its catalog lists its files with no digest.
+bool _@P@McpBuiltSkill(String text) {
+  final files = (jsonDecode(text) as Map<String, dynamic>)['resources'];
+  return files is List && files.any((file) => file is Map && file['digest'] == null);
+}
+
 /// What `jsonEncode` writes for a value it does not write itself: a `double` that is not finite as
 /// `null`, as serde writes it, and anything else as its `toJson()`.
 Object? _@P@McpEncodable(dynamic value) => value is double ? null : value.toJson();
@@ -918,13 +926,6 @@ Future<({String? text, int status})> _@P@McpRespond(
     case 'prompts/list':
       field = 'prompts';
       listed = [for (final catalog in catalogs) ...catalog.prompts];
-    case 'skills/list':
-      field = 'skills';
-      listed = [@SKILLENTRY@for (final catalog in catalogs) ...catalog.skills];
-      if (listed.any((text) => (jsonDecode(text) as Map<String, dynamic>)['resources'] == 'dynamic')) {
-        scope = 'private';
-        ttl = 0;
-      }
     default:
       field = null;
       listed = const <String>[];
@@ -936,6 +937,38 @@ Future<({String? text, int status})> _@P@McpRespond(
       field: '[${listed.join(',')}]',
       'resultType': '"complete"',
       'ttlMs': '$ttl',
+    }));
+  }
+
+  if (method == 'skills/list') {
+    final built = catalogs.any((catalog) => catalog.skills.any(_@P@McpBuiltSkill));
+    final items = <String>[@SKILLENTRY@];
+    var perCaller = items.isNotEmpty;
+    for (var part = 0; part < catalogs.length; part += 1) {
+      final reply = built ? await route(part, 'skills/list', params) : null;
+      if (reply == null) {
+        items.addAll(catalogs[part].skills.where((text) => !_@P@McpBuiltSkill(text)));
+        continue;
+      }
+      if (reply.error != null) {
+        return (
+          text: _@P@McpJson(<String, dynamic>{'error': reply.error, 'id': id, 'jsonrpc': '2.0'}),
+          status: 200,
+        );
+      }
+      final result = reply.result;
+      if (result is Map) {
+        if (result['perCaller'] == true) perCaller = true;
+        final skills = result['skills'];
+        if (skills is List) items.addAll(skills.map(_@P@McpJson));
+      }
+    }
+    return answered(_@P@McpObject(<String, String>{
+      '_meta': info,
+      'cacheScope': perCaller || callerNamed ? '"private"' : '"public"',
+      'resultType': '"complete"',
+      'skills': '[${items.join(',')}]',
+      'ttlMs': perCaller ? '0' : '300000',
     }));
   }
 
@@ -1584,6 +1617,94 @@ Future<@N@McpHttpResponse?> Function(@N@McpHttpRequest, @N@McpHttpStream) create
       );
 }";
 
+/// What reading the files of a skill an operation writes needs: the bytes a read answers, and a
+/// failure while a listing reads them.
+const SKILL_HELPERS: &str = "/// The bytes a `resources/read` of a skill's file answers: its text in UTF-8, or its blob decoded.
+List<int> _@P@McpReadBytes(Object? result) {
+  final contents = result is Map ? result['contents'] : null;
+  final content = contents is List && contents.isNotEmpty ? contents.first : null;
+  if (content is! Map) return const <int>[];
+  final text = content['text'];
+  if (text is String) return utf8.encode(text);
+  final blob = content['blob'];
+  return blob is String ? base64Decode(blob) : const <int>[];
+}
+
+/// A failure while a listing reads a skill's files: the `-32603` of a handler that came apart as it
+/// is, any other as `-32603` with its `data`.
+Object? _@P@McpListingFailure(Object? error) {
+  if (error is Map && error['code'] == -32603) return error;
+  final data = error is Map ? error['data'] : null;
+  return <String, dynamic>{
+    'code': -32603,
+    if (data != null) 'data': data,
+    'message': 'The skills could not be read.',
+  };
+}";
+
+/// `sha256:` and the SHA-256 of a skill file's bytes, which the entries of `skills/list` name each
+/// file by.
+const DIGEST: &str = "/// `sha256:` and the SHA-256 of `bytes` in lowercase hex.
+String _@P@McpDigest(List<int> bytes) {
+  const rounds = <int>[
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  final state = <int>[0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  int rotated(int word, int by) => ((word >> by) | (word << (32 - by))) & 0xffffffff;
+  final length = bytes.length * 8;
+  final padded = <int>[...bytes, 0x80];
+  while (padded.length % 64 != 56) {
+    padded.add(0);
+  }
+  for (var shift = 56; shift >= 0; shift -= 8) {
+    padded.add((length >> shift) & 0xff);
+  }
+  final words = List<int>.filled(64, 0);
+  for (var block = 0; block < padded.length; block += 64) {
+    for (var at = 0; at < 64; at += 1) {
+      if (at < 16) {
+        final start = block + at * 4;
+        words[at] = (padded[start] << 24) | (padded[start + 1] << 16) | (padded[start + 2] << 8) | padded[start + 3];
+        continue;
+      }
+      final far = words[at - 15];
+      final near = words[at - 2];
+      final low = rotated(far, 7) ^ rotated(far, 18) ^ (far >> 3);
+      final high = rotated(near, 17) ^ rotated(near, 19) ^ (near >> 10);
+      words[at] = (words[at - 16] + low + words[at - 7] + high) & 0xffffffff;
+    }
+    var alpha = state[0], beta = state[1], gamma = state[2], delta = state[3];
+    var epsilon = state[4], zeta = state[5], eta = state[6], theta = state[7];
+    for (var at = 0; at < 64; at += 1) {
+      final upper = rotated(epsilon, 6) ^ rotated(epsilon, 11) ^ rotated(epsilon, 25);
+      final choice = (epsilon & zeta) ^ (~epsilon & 0xffffffff & eta);
+      final first = (theta + upper + choice + rounds[at] + words[at]) & 0xffffffff;
+      final lower = rotated(alpha, 2) ^ rotated(alpha, 13) ^ rotated(alpha, 22);
+      final majority = (alpha & beta) ^ (alpha & gamma) ^ (beta & gamma);
+      theta = eta;
+      eta = zeta;
+      zeta = epsilon;
+      epsilon = (delta + first) & 0xffffffff;
+      delta = gamma;
+      gamma = beta;
+      beta = alpha;
+      alpha = (first + lower + majority) & 0xffffffff;
+    }
+    final worked = <int>[alpha, beta, gamma, delta, epsilon, zeta, eta, theta];
+    for (var at = 0; at < 8; at += 1) {
+      state[at] = (state[at] + worked[at]) & 0xffffffff;
+    }
+  }
+  return 'sha256:${state.map((word) => word.toRadixString(16).padLeft(8, '0')).join()}';
+}";
+
 const GROUPS_NONE: &str = "
 /// A service with no group never changes the list of its tools.
 bool _@P@McpToolsListed(@N@McpEndpoint endpoint) => false;
@@ -2049,12 +2170,18 @@ Future<@N@McpAnswer> _@P@McpGroupSwitched(
   });
 }
 
-/// The entry of `skills/list` for the skill that teaches the groups.
-Map<String, dynamic> _@P@McpGroupSkillEntry() => <String, dynamic>{
-      'frontmatter': <String, dynamic>{'description': @SKILLDESC@, 'name': 'mcp-tool-groups'},
-      'resources': 'dynamic',
-      'uri': 'skill://mcp-tool-groups/SKILL.md',
-    };
+/// The entry of `skills/list` for the skill that teaches the groups, to the caller whose groups are
+/// `held`: its one file, with the digest and size of the text that caller reads.
+Map<String, dynamic> _@P@McpGroupSkillEntry(List<_@P@McpHeldGroup> held) {
+  final bytes = utf8.encode(_@P@McpGroupSkillText(held));
+  return <String, dynamic>{
+    'frontmatter': <String, dynamic>{'description': @SKILLDESC@, 'name': 'mcp-tool-groups'},
+    'resources': <Object>[
+      <String, dynamic>{'digest': _@P@McpDigest(bytes), 'size': bytes.length, 'uri': 'skill://mcp-tool-groups/SKILL.md'},
+    ],
+    'uri': 'skill://mcp-tool-groups/SKILL.md',
+  };
+}
 
 /// A cell of the skill's table on one line, with each `|` escaped.
 String _@P@McpGroupCell(String text) =>
@@ -2090,7 +2217,7 @@ String _@P@McpGroupSkillText(List<_@P@McpHeldGroup> held) {
       result: <String, dynamic>{
         'cacheScope': 'private',
         'resultType': 'complete',
-        'skill': _@P@McpGroupSkillEntry(),
+        'skill': _@P@McpGroupSkillEntry(_@P@McpHeldGroups(endpoint, scopes)),
         'ttlMs': 0,
       },
       error: null,
@@ -2370,7 +2497,7 @@ fn shaped(template: &str, grouped: bool) -> String {
             "@SKILLENTRY@",
             &pick(
                 "",
-                "if (_@P@McpToolsListed(endpoint)) _@P@McpJson(_@P@McpGroupSkillEntry()), ",
+                "if (_@P@McpToolsListed(endpoint)) _@P@McpJson(_@P@McpGroupSkillEntry(_@P@McpHeldGroups(endpoint, scopes)))",
             ),
         )
         .replace(
@@ -2543,6 +2670,9 @@ pub fn service_text(declared: &ServiceDef) -> String {
     }
     published.push(route_fn(service, &held, &named, &prefix));
     published.push(group_text(grouped, &named, &prefix));
+    if grouped || !dynamic_skills(service).is_empty() {
+        published.push(filled(DIGEST, &named, &prefix));
+    }
     published.push(filled(
         if grouped {
             SERVER_ALONE_GROUPED
@@ -3554,7 +3684,8 @@ fn route_fn(service: &ServiceDef, held: &Resourced<'_>, named: &str, prefix: &st
     if skilled(service) {
         let _ = write!(
             cases,
-            "        case 'skills/get':\n          return _{prefix}McpSkillGet(params);\n"
+            "        case 'skills/get':\n          return _{prefix}McpSkillGet<Ctx>(handlers, ctx, params);\n        \
+             case 'skills/list':\n          return _{prefix}McpSkillList<Ctx>(handlers, ctx);\n"
         );
     }
     if held.listing.is_some() {
@@ -3763,7 +3894,15 @@ fn resource_functions(
         published.push(read_dispatch(service, held, named, prefix));
     }
     if skilled(service) {
-        published.push(skill_get(named, prefix));
+        published.extend(
+            dynamic
+                .iter()
+                .map(|operation| skill_entry(named, prefix, operation)),
+        );
+        if !dynamic.is_empty() {
+            published.push(filled(SKILL_HELPERS, named, prefix));
+        }
+        published.push(skill_get(service, named, prefix));
     }
     if let Some(operation) = held.listing {
         published.push(resource_listing(named, prefix, operation));
@@ -3970,10 +4109,51 @@ fn skill_read(named: &str, prefix: &str, operation: &OperationDef) -> String {
     )
 }
 
-/// The `skills/get` of the service: the entry its catalog lists under the name or the URI asked.
-fn skill_get(named: &str, prefix: &str) -> String {
+/// The `skills/get` of the service: the entry its catalog lists under the name or the URI asked,
+/// and `skills/list`: every entry. A skill an operation writes is built for the caller, its files
+/// read with their digests and sizes.
+fn skill_get(service: &ServiceDef, named: &str, prefix: &str) -> String {
+    let arms: String = dynamic_skills(service)
+        .iter()
+        .filter_map(|operation| {
+            let (skill, _) = operation.mcp.skill.as_ref()?;
+            Some(format!(
+                "    case {name}:\n      return _{prefix}McpSkillEntry{op}<Ctx>(handlers, ctx, entry);\n",
+                name = quoted(skill),
+                op = pascal(operation),
+            ))
+        })
+        .collect();
+    let built = if arms.is_empty() {
+        format!(
+            "/// The entry of a skill of the service for the caller: the catalog's, which no operation writes.\n\
+             Future<{named}McpAnswer?> _{prefix}McpSkillBuilt<Ctx>(\n  \
+             {named}Handlers<Ctx> handlers,\n  \
+             Ctx ctx,\n  \
+             Map<String, dynamic> entry,\n\
+             ) async => null;"
+        )
+    } else {
+        format!(
+            "/// The entry of a skill an operation writes, built for the caller; `null` for a skill of the folder.\n\
+             Future<{named}McpAnswer?> _{prefix}McpSkillBuilt<Ctx>(\n  \
+             {named}Handlers<Ctx> handlers,\n  \
+             Ctx ctx,\n  \
+             Map<String, dynamic> entry,\n\
+             ) async {{\n  \
+             final frontmatter = entry['frontmatter'];\n  \
+             switch (frontmatter is Map ? frontmatter['name'] : null) {{\n\
+             {arms}    \
+             default:\n      return null;\n  }}\n}}"
+        )
+    };
     format!(
-        "{named}McpAnswer? _{prefix}McpSkillGet(Map<String, dynamic> params) {{\n  \
+        "{built}\n\n\
+         Future<{named}McpAnswer?> _{prefix}McpSkillGet<Ctx>(\n  \
+         {named}Handlers<Ctx> handlers,\n  \
+         Ctx ctx,\n  \
+         Map<String, dynamic> params,\n\
+         ) async {{\n  \
          final name = params['name'];\n  \
          final uri = params['uri'];\n  \
          for (final text in {prefix}McpCatalog.skills) {{\n    \
@@ -3982,13 +4162,56 @@ fn skill_get(named: &str, prefix: &str) -> String {
          final held = (name is String && frontmatter is Map && frontmatter['name'] == name) ||\n        \
          (uri is String && entry['uri'] == uri);\n    \
          if (!held) continue;\n    \
-         final written = entry['resources'] == 'dynamic';\n    \
+         final built = await _{prefix}McpSkillBuilt<Ctx>(handlers, ctx, entry);\n    \
+         if (built != null && built.error != null) return built;\n    \
          return (\n      result: <String, dynamic>{{\n        \
-         'cacheScope': written ? 'private' : 'public',\n        \
+         'cacheScope': built != null ? 'private' : 'public',\n        \
          'resultType': 'complete',\n        \
-         'skill': entry,\n        \
-         'ttlMs': written ? 0 : 300000,\n      }},\n      error: null,\n    );\n  }}\n  \
-         return null;\n}}"
+         'skill': built?.result ?? entry,\n        \
+         'ttlMs': built != null ? 0 : 300000,\n      }},\n      error: null,\n    );\n  }}\n  \
+         return null;\n}}\n\n\
+         Future<{named}McpAnswer> _{prefix}McpSkillList<Ctx>({named}Handlers<Ctx> handlers, Ctx ctx) async {{\n  \
+         final skills = <Object?>[];\n  \
+         var perCaller = false;\n  \
+         for (final text in {prefix}McpCatalog.skills) {{\n    \
+         final entry = jsonDecode(text) as Map<String, dynamic>;\n    \
+         final built = await _{prefix}McpSkillBuilt<Ctx>(handlers, ctx, entry);\n    \
+         if (built != null && built.error != null) return built;\n    \
+         if (built != null) perCaller = true;\n    \
+         skills.add(built?.result ?? entry);\n  }}\n  \
+         return (result: <String, dynamic>{{'perCaller': perCaller, 'skills': skills}}, error: null);\n}}"
+    )
+}
+
+/// The entry of the skill an operation writes, for the caller: each of its files read, with the
+/// digest and size of the bytes the read answers.
+fn skill_entry(named: &str, prefix: &str, operation: &OperationDef) -> String {
+    let Some((skill, _)) = operation.mcp.skill.as_ref() else {
+        return String::new();
+    };
+    let root = format!("skill://{skill}/");
+    let paths: Vec<String> = once("SKILL.md".to_owned())
+        .chain(operation.mcp.files.iter().map(|(path, _)| path.clone()))
+        .map(|path| quoted(&path))
+        .collect();
+    format!(
+        "Future<{named}McpAnswer> _{prefix}McpSkillEntry{op}<Ctx>(\n  \
+         {named}Handlers<Ctx> handlers,\n  \
+         Ctx ctx,\n  \
+         Map<String, dynamic> entry,\n\
+         ) async {{\n  \
+         final files = <Object>[];\n  \
+         for (final path in const <String>[{paths}]) {{\n    \
+         final uri = {root} + path;\n    \
+         final read = await _{prefix}McpReadSkill{op}<Ctx>(handlers, ctx, uri, path);\n    \
+         if (read.error != null) return (result: null, error: _{prefix}McpListingFailure(read.error));\n    \
+         final bytes = _{prefix}McpReadBytes(read.result);\n    \
+         files.add(<String, dynamic>{{'digest': _{prefix}McpDigest(bytes), 'size': bytes.length, 'uri': uri}});\n  }}\n  \
+         return (\n    result: <String, dynamic>{{'frontmatter': entry['frontmatter'], 'resources': files, 'uri': entry['uri']}},\n    \
+         error: null,\n  );\n}}",
+        op = pascal(operation),
+        paths = paths.join(", "),
+        root = quoted(&root),
     )
 }
 
@@ -4013,12 +4236,20 @@ fn read_dispatch(service: &ServiceDef, held: &Resourced<'_>, named: &str, prefix
             continue;
         };
         let root = quoted(&format!("skill://{skill}/"));
+        let paths: Vec<String> = once("SKILL.md".to_owned())
+            .chain(operation.mcp.files.iter().map(|(path, _)| path.clone()))
+            .map(|path| quoted(&path))
+            .collect();
         let _ = write!(
             text,
             "  {{\n    const root = {root};\n    \
-             if (uri.startsWith(root) && uri.length > root.length) {{\n      \
-             return _{prefix}McpReadSkill{op}<Ctx>(handlers, ctx, uri, uri.substring(root.length));\n    }}\n  }}\n",
+             if (uri.startsWith(root)) {{\n      \
+             final path = uri.substring(root.length);\n      \
+             if (!const <String>[{paths}].contains(path)) {{\n        \
+             return (result: null, error: <String, dynamic>{{'code': -32602, 'message': 'Skill file not found'}});\n      }}\n      \
+             return _{prefix}McpReadSkill{op}<Ctx>(handlers, ctx, uri, path);\n    }}\n  }}\n",
             op = pascal(operation),
+            paths = paths.join(", "),
         );
     }
     for operation in held.reads() {

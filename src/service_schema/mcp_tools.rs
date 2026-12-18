@@ -13,6 +13,7 @@ use super::transport::mcp::resource_entries;
 use crate::features::jsonschema::{in_flight_type, settled_definitions};
 use crate::model_schema::needs_wrapper;
 use crate::model_schema::type_json_schema_value;
+use core::iter::once;
 use proc_macro2::TokenStream;
 use quote::{ToTokens as _, format_ident, quote, quote_spanned};
 use syn::{Ident, Type};
@@ -226,7 +227,8 @@ fn prompts_method(service: &ServiceDef) -> TokenStream {
 
 /// `mcp_skills()`, `mcp_skill_file(uri)` and `mcp_skill_files()`: the entries `skills/list` answers
 /// for the service, and the content of each file of its skills folder, as the servers in other
-/// languages write them.
+/// languages write them. The entry of a skill an operation writes names each of its files with no
+/// `digest` and no `size`: a server reads the files for the caller and writes both.
 fn skills_methods(service: &ServiceDef) -> TokenStream {
     let folder = service
         .skills
@@ -247,8 +249,15 @@ fn skills_methods(service: &ServiceDef) -> TokenStream {
             let (name, _) = operation.mcp.skill.as_ref()?;
             let uri = format!("skill://{name}/SKILL.md");
             let description = operation.doc.as_deref().unwrap_or_default();
+            let files = once(uri.clone()).chain(
+                operation
+                    .mcp
+                    .files
+                    .iter()
+                    .map(|(path, _)| format!("skill://{name}/{path}")),
+            );
             Some(quote! {
-                { "uri": #uri, "frontmatter": { "name": #name, "description": #description }, "resources": "dynamic" }
+                { "uri": #uri, "frontmatter": { "name": #name, "description": #description }, "resources": [#({ "uri": #files }),*] }
             })
         }))
         .collect();
