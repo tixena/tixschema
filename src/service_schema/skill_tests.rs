@@ -5,7 +5,7 @@ use super::exec_service_schema;
 use super::mcp_refusals::refusals;
 use super::parse::{ServiceDef, parse_service};
 use super::skills::{
-    FolderSkill, name_problem, read_folder, read_frontmatter, written_frontmatter,
+    FolderSkill, name_problem, path_problem, read_folder, read_frontmatter, written_frontmatter,
 };
 use super::transport::parse_arguments;
 use proc_macro2::TokenStream;
@@ -259,6 +259,93 @@ fn an_operation_that_writes_a_skill_is_read_with_its_name() {
         )),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn a_path_inside_a_skills_root_has_no_empty_dot_or_dot_dot_segment() {
+    for path in [
+        "references/checklist.md",
+        "figures.bin",
+        "a/b/c.md",
+        ".hidden/x.md",
+    ] {
+        assert_eq!(path_problem(path), None, "{path}");
+    }
+    for path in [
+        "",
+        "/etc/passwd",
+        "a\\b.md",
+        "a//b.md",
+        "./a.md",
+        "a/./b.md",
+        "../other/SKILL.md",
+        "a/..",
+        "references/",
+    ] {
+        assert!(path_problem(path).is_some(), "{path}");
+    }
+}
+
+#[test]
+fn the_files_of_an_operation_skill_are_read_in_order() {
+    let read = service(&skill_service(
+        r#"#[service_schema_op(mcp(skill = "release-notes", files = ["references/changes.md", "figures.bin"]))]
+        async fn release_notes_skill(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;"#,
+    ));
+    let files: Vec<&str> = read.operations[0]
+        .mcp
+        .files
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(files, ["references/changes.md", "figures.bin"]);
+    assert_eq!(
+        refused(&skill_service(
+            r#"#[service_schema_op(mcp(skill = "release-notes", files = ["references/changes.md"]))]
+        async fn release_notes_skill(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;"#,
+        )),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn every_rule_the_files_of_a_skill_break_is_refused_naming_the_operation() {
+    let cases: [(&str, &str); 5] = [
+        (
+            r#"#[service_schema_op(mcp(files = ["references/changes.md"]))]
+               async fn notes(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;"#,
+            "writes `files` in `mcp(...)` and is no skill",
+        ),
+        (
+            r#"#[service_schema_op(mcp(skill = "notes", files = ["../other/SKILL.md"]))]
+               async fn notes(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;"#,
+            "names the file `../other/SKILL.md`, which has a segment that is empty, `.` or `..`",
+        ),
+        (
+            r#"#[service_schema_op(mcp(skill = "notes", files = ["/etc/notes.md"]))]
+               async fn notes(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;"#,
+            "which starts with `/`",
+        ),
+        (
+            r#"#[service_schema_op(mcp(skill = "notes", files = ["SKILL.md"]))]
+               async fn notes(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;"#,
+            "names `SKILL.md` in `files`",
+        ),
+        (
+            r#"#[service_schema_op(mcp(skill = "notes", files = ["a.md", "a.md"]))]
+               async fn notes(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;"#,
+            "names the file `a.md` twice",
+        ),
+    ];
+    for (operation, said) in cases {
+        let found = refused(&skill_service(operation));
+        assert!(
+            found
+                .iter()
+                .any(|one| one.contains(said) && one.contains("operation `notes`")),
+            "{said}: {found:?}"
+        );
+    }
 }
 
 #[test]

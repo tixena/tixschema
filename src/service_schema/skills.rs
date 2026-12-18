@@ -88,6 +88,27 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
     None
 }
 
+/// Why `path` names no file inside a skill's root, or `None` where it names one: it is empty,
+/// starts with `/`, holds `\`, or has a segment that is empty, `.` or `..`.
+pub fn path_problem(path: &str) -> Option<&'static str> {
+    if path.is_empty() {
+        return Some("is empty");
+    }
+    if path.starts_with('/') {
+        return Some("starts with `/`");
+    }
+    if path.contains('\\') {
+        return Some("holds `\\`");
+    }
+    if path
+        .split('/')
+        .any(|segment| matches!(segment, "" | "." | ".."))
+    {
+        return Some("has a segment that is empty, `.` or `..`");
+    }
+    None
+}
+
 /// Why the skill `name` is refused: it is the skill of the groups on every server.
 pub fn reserved_skill_message(name: &str) -> String {
     format!(

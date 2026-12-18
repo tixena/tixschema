@@ -5,7 +5,7 @@ use super::parse::{
     McpCompletesKind, OperationDef, OperationInputs, OperationOutcome, ServiceDef, option_inner,
     wire_key, written,
 };
-use super::skills::{RESERVED_SKILL_NAME, name_problem, reserved_skill_message};
+use super::skills::{RESERVED_SKILL_NAME, name_problem, path_problem, reserved_skill_message};
 use quote::ToTokens as _;
 use syn::{Ident, Type};
 
@@ -396,9 +396,26 @@ fn skill_refusals(
 ) -> Vec<syn::Error> {
     let ident = &operation.ident;
     let Some((name, span)) = &operation.mcp.skill else {
-        return Vec::new();
+        return operation
+            .mcp
+            .files
+            .first()
+            .map(|(_, span)| {
+                syn::Error::new(
+                    *span,
+                    format!(
+                        "service_schema: operation `{ident}` writes `files` in `mcp(...)` and is no \
+                         skill\n       \
+                         `files` names the files of a skill; write `skill = \"<name>\"` beside it, \
+                         or drop it"
+                    ),
+                )
+            })
+            .into_iter()
+            .collect();
     };
     let mut refused = Vec::new();
+    refused.extend(file_refusals(operation, name));
     if name == RESERVED_SKILL_NAME {
         refused.push(syn::Error::new(*span, reserved_skill_message(name)));
     }
@@ -451,6 +468,42 @@ fn skill_refusals(
         ));
     }
     refused.extend(skill_shape_refusals(operation, name));
+    refused
+}
+
+/// What the `files` of the skill `name` are refused for: a path outside the skill's root,
+/// `SKILL.md`, and a path written twice.
+fn file_refusals(operation: &OperationDef, name: &str) -> Vec<syn::Error> {
+    let ident = &operation.ident;
+    let mut refused = Vec::new();
+    for (position, (path, span)) in operation.mcp.files.iter().enumerate() {
+        let message = if let Some(problem) = path_problem(path) {
+            format!(
+                "service_schema: operation `{ident}` is the skill `{name}` and names the file \
+                 `{path}`, which {problem}\n       \
+                 name each file by its path relative to the skill's root, such as \
+                 `references/checklist.md`"
+            )
+        } else if path == "SKILL.md" {
+            format!(
+                "service_schema: operation `{ident}` is the skill `{name}` and names `SKILL.md` \
+                 in `files`\n       \
+                 every skill holds `SKILL.md`; name only its other files"
+            )
+        } else if operation.mcp.files[..position]
+            .iter()
+            .any(|(earlier, _)| earlier == path)
+        {
+            format!(
+                "service_schema: operation `{ident}` is the skill `{name}` and names the file \
+                 `{path}` twice\n       \
+                 name each file once"
+            )
+        } else {
+            continue;
+        };
+        refused.push(syn::Error::new(*span, message));
+    }
     refused
 }
 

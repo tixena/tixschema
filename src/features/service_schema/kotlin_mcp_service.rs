@@ -31,6 +31,7 @@ use crate::service_schema::transport::mcp::groups::{
 use crate::service_schema::transport::mcp::resources::Resourced;
 use crate::utils::ts_quoted;
 use core::fmt::Write as _;
+use core::iter::once;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::Type;
@@ -614,7 +615,11 @@ private @@SUSPEND@@fun @P@McpBegin(
     "tools/list" -> @P@McpResultOf(@P@McpListedTools(endpoint, scopes))
     "resources/templates/list" -> @P@McpResultOf(@P@McpListedItems(endpoint, "resourceTemplates"))
     "prompts/list" -> @P@McpResultOf(@P@McpListedItems(endpoint, "prompts"))
-    "skills/list" -> @P@McpResultOf(@P@McpListedSkills(endpoint))
+    "skills/list" -> if (@P@McpSkillsRouted(endpoint)) {
+      return @P@McpBegun.Routed(request)
+    } else {
+      @P@McpResultOf(@P@McpListedSkills(endpoint))
+    }
     "resources/list" -> return @P@McpBegun.Routed(request)
     "subscriptions/listen" -> if (listens) {
       return @P@McpBegun.Routed(request)
@@ -673,10 +678,34 @@ private suspend fun @P@McpAsk(
   request: JsonObject,
   endpoint: @N@McpEndpoint,
   serverName: String,
-  named: Boolean,
+  named: Boolean,@@ASK_SCOPES@@
   route: suspend (part: Int, method: String, params: JsonObject) -> JsonObject?,
 ): String {
   val method = (request["method"] as JsonPrimitive).content
+  if (method == "skills/list") {
+    val built = endpoint.catalogs.any { catalog -> catalog["skills"].orEmpty().any { @P@McpBuiltSkill(it) } }
+    val skills = mutableListOf<JsonElement>()
+    var perCaller = false
+@@SKILLS_FIRST@@    for (part in endpoint.catalogs.indices) {
+      val answered = if (built) @P@McpRouted(method, route(part, method, @P@McpParams(request))) else null
+      if (answered == null) {
+        val held = endpoint.catalogs[part]["skills"].orEmpty()
+        skills.addAll(held.filterNot { @P@McpBuiltSkill(it) }.map { Json.parseToJsonElement(it) })
+        continue
+      }
+      val result = answered["result"] as? JsonObject
+        ?: return @P@McpResponseText(request["id"] ?: JsonNull, answered, serverName, named)
+      if (result["perCaller"]?.toString() == "true") perCaller = true
+      (result["skills"] as? JsonArray)?.let { skills.addAll(it) }
+    }
+    val listed = buildJsonObject {
+      put("cacheScope", if (perCaller) "private" else "public")
+      put("resultType", "complete")
+      put("skills", JsonArray(skills))
+      put("ttlMs", if (perCaller) 0 else @P@McpListedForMs)
+    }
+    return @P@McpResponseText(request["id"] ?: JsonNull, @P@McpResultOf(listed), serverName, named)
+  }
   if (method == "resources/list") {
     val start = @P@McpListingStart(request, endpoint.catalogs.size)
     val listed: JsonObject = if (start == null) {
@@ -817,7 +846,7 @@ suspend fun @P@McpServe(
     val answered = if (listening != null && (request["method"] as JsonPrimitive).content == "subscriptions/listen") {
       @P@McpResponseText(request["id"] ?: JsonNull, @P@McpListen(request, endpoint, call, listening), serverName, false)
     } else {
-      @P@McpAsk(request, endpoint, serverName, false) { part, method, params -> route(call, part, method, params) }
+      @P@McpAsk(request, endpoint, serverName, false@@ASK_STDIO_SCOPES@@) { part, method, params -> route(call, part, method, params) }
     }
     return if (call.cancelled) null else answered
   } finally {
@@ -1509,7 +1538,7 @@ suspend fun @P@McpServeHttp(
   val answered = if (changes != null && listens) {
     @P@McpResponseText(asked["id"] ?: JsonNull, @P@McpListen(asked, endpoint, call, changes), answeredAs, named)
   } else {
-    @P@McpAsk(asked, endpoint, answeredAs, named) { part, method, params -> route(caller, part, method, params) }
+    @P@McpAsk(asked, endpoint, answeredAs, named@@ASK_HTTP_SCOPES@@) { part, method, params -> route(caller, part, method, params) }
   }
   val written = if (call.cancelled) null else answered
   if (!streams) return @P@McpHttpAnswer(written)
@@ -1604,28 +1633,79 @@ const DISCOVER_LISTENED: &str = r#"  val tools = capabilities["tools"]
 
 const LISTED_SKILLS_PLAIN: &str = r#"private fun @P@McpListedSkills(endpoint: @N@McpEndpoint): JsonObject {
   val skills = endpoint.catalogs.flatMap { catalog -> catalog["skills"].orEmpty().map { Json.parseToJsonElement(it) } }
-  val written = skills.any { ((it as? JsonObject)?.get("resources") as? JsonPrimitive)?.content == "dynamic" }
   return buildJsonObject {
-    put("cacheScope", if (written) "private" else "public")
+    put("cacheScope", "public")
     put("resultType", "complete")
     put("skills", JsonArray(skills))
-    put("ttlMs", if (written) 0 else @P@McpListedForMs)
+    put("ttlMs", @P@McpListedForMs)
   }
 }
+
+/** Whether `skills/list` asks the services: a skill of the endpoint is built for each caller. */
+private fun @P@McpSkillsRouted(endpoint: @N@McpEndpoint): Boolean =
+  endpoint.catalogs.any { catalog -> catalog["skills"].orEmpty().any { @P@McpBuiltSkill(it) } }
 "#;
 
 const LISTED_SKILLS_TAUGHT: &str = r#"private fun @P@McpListedSkills(endpoint: @N@McpEndpoint): JsonObject {
   val skills = endpoint.catalogs.flatMap { catalog -> catalog["skills"].orEmpty().map { Json.parseToJsonElement(it) } }
-  val taught = @P@McpToolsListed(endpoint)
-  val written = taught || skills.any { ((it as? JsonObject)?.get("resources") as? JsonPrimitive)?.content == "dynamic" }
   return buildJsonObject {
-    put("cacheScope", if (written) "private" else "public")
+    put("cacheScope", "public")
     put("resultType", "complete")
-    put("skills", JsonArray(if (taught) listOf<JsonElement>(@P@McpGroupSkillEntry()) + skills else skills))
-    put("ttlMs", if (written) 0 else @P@McpListedForMs)
+    put("skills", JsonArray(skills))
+    put("ttlMs", @P@McpListedForMs)
   }
 }
+
+/** Whether `skills/list` asks the services: the endpoint lists the skill of the groups, or a skill of it is built for each caller. */
+private fun @P@McpSkillsRouted(endpoint: @N@McpEndpoint): Boolean =
+  @P@McpToolsListed(endpoint) || endpoint.catalogs.any { catalog -> catalog["skills"].orEmpty().any { @P@McpBuiltSkill(it) } }
 "#;
+
+/// The entry of the skill of the groups at the head of a routed `skills/list`, in a module with
+/// groups.
+const SKILLS_FIRST: &str = "    if (@P@McpToolsListed(endpoint)) {
+      skills.add(@P@McpGroupSkillEntry(@P@McpHeldGroups(endpoint, scopes)))
+      perCaller = true
+    }
+";
+
+/// Whether a skill is built for each caller, which every server of the module reads.
+const BUILT_SKILL: &str = r#"
+
+/** Whether the skill whose entry is the JSON [text] is built for each caller: an operation writes it, and its catalog lists its files with no digest. */
+private fun @P@McpBuiltSkill(text: String): Boolean {
+  val files = (Json.parseToJsonElement(text) as? JsonObject)?.get("resources") as? JsonArray ?: return false
+  return files.any { file -> (file as? JsonObject)?.containsKey("digest") != true }
+}"#;
+
+/// What reading the files of a skill an operation writes needs: the bytes a read answers, and a
+/// failure while a listing reads them.
+const SKILL_HELPERS: &str = r#"
+
+/** The bytes a `resources/read` of a skill's file answers: its text in UTF-8, or its blob decoded. */
+private fun @P@McpReadBytes(read: JsonObject): ByteArray {
+  val content = ((read["result"] as? JsonObject)?.get("contents") as? JsonArray)?.firstOrNull() as? JsonObject
+    ?: return ByteArray(0)
+  val text = (content["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  if (text != null) return text.toByteArray(Charsets.UTF_8)
+  val blob = (content["blob"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return ByteArray(0)
+  return java.util.Base64.getDecoder().decode(blob)
+}
+
+/** A failure while a listing reads a skill's files: the `-32603` of a handler that came apart as it is, any other as `-32603` with its `data`. */
+private fun @P@McpListingFailure(error: JsonElement): JsonObject {
+  val held = error as? JsonObject
+  if (held?.get("code")?.toString() == "-32603") return held
+  return @P@McpErrorObject(-32603, "The skills could not be read.", held?.get("data"))
+}"#;
+
+/// `sha256:` and the SHA-256 of a skill file's bytes, which the entries of `skills/list` name each
+/// file by.
+const DIGEST: &str = r#"
+
+/** `sha256:` and the SHA-256 of [bytes] in lowercase hex. */
+private fun @P@McpDigest(bytes: ByteArray): String =
+  "sha256:" + java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }"#;
 
 const LISTEN_TOOLS: &str = r#"  if (@P@McpToolsListed(endpoint) && toolsAsked?.toString() == "true") agreed["toolsListChanged"] = JsonPrimitive(true)
 "#;
@@ -1977,13 +2057,20 @@ private suspend fun @P@McpGroupSwitched(
   )
 }
 
-/** The entry of `skills/list` for the skill that teaches the groups. */
-private fun @P@McpGroupSkillEntry(): JsonObject =
-  buildJsonObject {
+/** The entry of `skills/list` for the skill that teaches the groups, to the caller whose groups are [held]: its one file, with the digest and size of the text that caller reads. */
+private fun @P@McpGroupSkillEntry(held: List<@P@McpHeld>): JsonObject {
+  val bytes = @P@McpGroupSkillText(held).toByteArray(Charsets.UTF_8)
+  return buildJsonObject {
     put("frontmatter", buildJsonObject { put("description", @SKILL_DESCRIPTION@); put("name", "mcp-tool-groups") })
-    put("resources", "dynamic")
+    put(
+      "resources",
+      buildJsonArray {
+        add(buildJsonObject { put("digest", @P@McpDigest(bytes)); put("size", bytes.size); put("uri", @P@McpGroupSkillUri) })
+      },
+    )
     put("uri", @P@McpGroupSkillUri)
   }
+}
 
 /** The text of the skill for the caller whose groups are [held], each `|` of a cell escaped. */
 private fun @P@McpGroupSkillText(held: List<@P@McpHeld>): String {
@@ -2006,7 +2093,7 @@ private fun @P@McpGroupSkill(method: String, params: JsonObject, endpoint: @N@Mc
       buildJsonObject {
         put("cacheScope", "private")
         put("resultType", "complete")
-        put("skill", @P@McpGroupSkillEntry())
+        put("skill", @P@McpGroupSkillEntry(@P@McpHeldGroups(endpoint, scopes)))
         put("ttlMs", 0)
       },
     )
@@ -2874,7 +2961,13 @@ fn route(
         dispatch.push_str("      \"resources/read\" -> @P@McpRead(handlers, mcpParams)\n");
     }
     if skilled(service) {
-        dispatch.push_str("      \"skills/get\" -> @P@McpSkillGet(mcpParams)\n");
+        if dynamic_skills(service).is_empty() {
+            dispatch.push_str("      \"skills/get\" -> @P@McpSkillGet(mcpParams)\n");
+            dispatch.push_str("      \"skills/list\" -> @P@McpSkillList()\n");
+        } else {
+            dispatch.push_str("      \"skills/get\" -> @P@McpSkillGet(handlers, mcpParams)\n");
+            dispatch.push_str("      \"skills/list\" -> @P@McpSkillList(handlers)\n");
+        }
     }
     if held.listing.is_some() {
         dispatch.push_str("      \"resources/list\" -> @P@McpList(handlers, mcpParams)\n");
@@ -3213,7 +3306,14 @@ fn resource_functions(
         }
     }
     if skilled(service) {
-        text.push_str(&skill_get(prefix));
+        let dynamic = dynamic_skills(service);
+        for operation in &dynamic {
+            text.push_str(&skill_entry(operation, prefix, named));
+        }
+        if !dynamic.is_empty() {
+            text.push_str(&fill(SKILL_HELPERS, prefix, named, fields));
+        }
+        text.push_str(&skill_get(service, prefix, named));
     }
     if let Some(operation) = held.listing {
         text.push_str(&resource_listing(operation, prefix, named, fields));
@@ -3273,25 +3373,107 @@ fn skill_read(operation: &OperationDef, prefix: &str, named: &str, fields: &str)
     )
 }
 
-/// The `skills/get` of the service: the entry its catalog lists under the name or the URI asked.
-fn skill_get(prefix: &str) -> String {
-    format!(
-        "\n\nprivate fun {prefix}McpSkillGet(mcpParams: JsonObject): JsonObject? {{\n  \
-         val mcpName = (mcpParams[\"name\"] as? JsonPrimitive)?.takeIf {{ it.isString }}?.content\n  \
+/// The `skills/get` of the service: the entry its catalog lists under the name or the URI asked,
+/// and `skills/list`: every entry. A skill an operation writes is built for the caller, its files
+/// read with their digests and sizes.
+fn skill_get(service: &ServiceDef, prefix: &str, named: &str) -> String {
+    let arms: String = dynamic_skills(service)
+        .iter()
+        .filter_map(|operation| {
+            let (skill, _) = operation.mcp.skill.as_ref()?;
+            Some(format!(
+                "    {name} -> {prefix}McpSkillEntry{op}(handlers, entry)\n",
+                name = kotlin_quoted(skill),
+                op = pascal(operation),
+            ))
+        })
+        .collect();
+    let finding = format!(
+        "  val mcpName = (mcpParams[\"name\"] as? JsonPrimitive)?.takeIf {{ it.isString }}?.content\n  \
          val mcpUri = (mcpParams[\"uri\"] as? JsonPrimitive)?.takeIf {{ it.isString }}?.content\n  \
          for (text in {prefix}McpCatalog[\"skills\"].orEmpty()) {{\n    \
          val entry = Json.parseToJsonElement(text) as JsonObject\n    \
          val frontmatter = entry[\"frontmatter\"] as? JsonObject\n    \
          val held = (mcpName != null && (frontmatter?.get(\"name\") as? JsonPrimitive)?.content == mcpName) ||\n      \
          (mcpUri != null && (entry[\"uri\"] as? JsonPrimitive)?.content == mcpUri)\n    \
-         if (!held) continue\n    \
-         val written = (entry[\"resources\"] as? JsonPrimitive)?.takeIf {{ it.isString }}?.content == \"dynamic\"\n    \
-         return {prefix}McpResultOf(\n      buildJsonObject {{\n        \
-         put(\"cacheScope\", if (written) \"private\" else \"public\")\n        \
-         put(\"resultType\", \"complete\")\n        \
-         put(\"skill\", entry)\n        \
-         put(\"ttlMs\", if (written) 0 else {prefix}McpListedForMs)\n      }},\n    )\n  }}\n  \
-         return null\n}}"
+         if (!held) continue\n"
+    );
+    let answer = |skill: &str, built: &str| {
+        format!(
+            "    return {prefix}McpResultOf(\n      buildJsonObject {{\n        \
+             put(\"cacheScope\", if ({built}) \"private\" else \"public\")\n        \
+             put(\"resultType\", \"complete\")\n        \
+             put(\"skill\", {skill})\n        \
+             put(\"ttlMs\", if ({built}) 0 else {prefix}McpListedForMs)\n      }},\n    )\n  }}\n  \
+             return null\n}}"
+        )
+    };
+    if arms.is_empty() {
+        return format!(
+            "\n\nprivate fun {prefix}McpSkillGet(mcpParams: JsonObject): JsonObject? {{\n\
+             {finding}{}\n\n\
+             private fun {prefix}McpSkillList(): JsonObject =\n  \
+             {prefix}McpResultOf(\n    buildJsonObject {{\n      \
+             put(\"perCaller\", false)\n      \
+             put(\"skills\", JsonArray({prefix}McpCatalog[\"skills\"].orEmpty().map {{ Json.parseToJsonElement(it) }}))\n    }},\n  )",
+            answer("entry", "false"),
+        );
+    }
+    format!(
+        "\n\n/** The entry of a skill an operation writes, built for the caller; `null` for a skill of the folder. */\n\
+         private suspend fun {prefix}McpSkillBuilt(handlers: {named}Handlers, entry: JsonObject): JsonObject? =\n  \
+         when (((entry[\"frontmatter\"] as? JsonObject)?.get(\"name\") as? JsonPrimitive)?.content) {{\n\
+         {arms}    \
+         else -> null\n  }}\n\n\
+         private suspend fun {prefix}McpSkillGet(handlers: {named}Handlers, mcpParams: JsonObject): JsonObject? {{\n\
+         {finding}    \
+         val built = {prefix}McpSkillBuilt(handlers, entry)\n    \
+         if (built != null && built[\"error\"] != null) return built\n    \
+         val skill = (built?.get(\"result\") as? JsonObject) ?: entry\n\
+         {}\n\n\
+         private suspend fun {prefix}McpSkillList(handlers: {named}Handlers): JsonObject {{\n  \
+         val skills = mutableListOf<JsonElement>()\n  \
+         var perCaller = false\n  \
+         for (text in {prefix}McpCatalog[\"skills\"].orEmpty()) {{\n    \
+         val entry = Json.parseToJsonElement(text) as JsonObject\n    \
+         val built = {prefix}McpSkillBuilt(handlers, entry)\n    \
+         if (built != null && built[\"error\"] != null) return built\n    \
+         if (built != null) perCaller = true\n    \
+         skills.add((built?.get(\"result\") as? JsonObject) ?: entry)\n  }}\n  \
+         return {prefix}McpResultOf(\n    buildJsonObject {{\n      \
+         put(\"perCaller\", perCaller)\n      \
+         put(\"skills\", JsonArray(skills))\n    }},\n  )\n}}",
+        answer("skill", "built != null"),
+    )
+}
+
+/// The entry of the skill an operation writes, for the caller: each of its files read, with the
+/// digest and size of the bytes the read answers.
+fn skill_entry(operation: &OperationDef, prefix: &str, named: &str) -> String {
+    let Some((skill, _)) = operation.mcp.skill.as_ref() else {
+        return String::new();
+    };
+    let paths: Vec<String> = once("SKILL.md".to_owned())
+        .chain(operation.mcp.files.iter().map(|(path, _)| path.clone()))
+        .map(|path| kotlin_quoted(&path))
+        .collect();
+    format!(
+        "\n\nprivate suspend fun {prefix}McpSkillEntry{op}(handlers: {named}Handlers, entry: JsonObject): JsonObject {{\n  \
+         val files = mutableListOf<JsonElement>()\n  \
+         for (mcpPath in listOf({paths})) {{\n    \
+         val mcpUri = {root} + mcpPath\n    \
+         val read = {prefix}McpReadSkill{op}(handlers, mcpUri, mcpPath)\n    \
+         val error = read[\"error\"]\n    \
+         if (error != null) return {prefix}McpErrorOf({prefix}McpListingFailure(error))\n    \
+         val bytes = {prefix}McpReadBytes(read)\n    \
+         files.add(buildJsonObject {{ put(\"digest\", {prefix}McpDigest(bytes)); put(\"size\", bytes.size); put(\"uri\", mcpUri) }})\n  }}\n  \
+         return {prefix}McpResultOf(\n    buildJsonObject {{\n      \
+         entry[\"frontmatter\"]?.let {{ put(\"frontmatter\", it) }}\n      \
+         put(\"resources\", JsonArray(files))\n      \
+         entry[\"uri\"]?.let {{ put(\"uri\", it) }}\n    }},\n  )\n}}",
+        op = pascal(operation),
+        paths = paths.join(", "),
+        root = kotlin_quoted(&format!("skill://{skill}/")),
     )
 }
 
@@ -3313,11 +3495,19 @@ fn read_dispatch(service: &ServiceDef, held: &Resourced<'_>, prefix: &str, named
             continue;
         };
         let root = kotlin_quoted(&format!("skill://{skill}/"));
+        let paths: Vec<String> = once("SKILL.md".to_owned())
+            .chain(operation.mcp.files.iter().map(|(path, _)| path.clone()))
+            .map(|path| kotlin_quoted(&path))
+            .collect();
         let _ = write!(
             text,
-            "  if (mcpUri.startsWith({root}) && mcpUri.length > {root}.length) {{\n    \
-             return {prefix}McpReadSkill{op}(handlers, mcpUri, mcpUri.substring({root}.length))\n  }}\n",
+            "  if (mcpUri.startsWith({root})) {{\n    \
+             val mcpPath = mcpUri.substring({root}.length)\n    \
+             if (mcpPath !in listOf({paths})) {{\n      \
+             return {prefix}McpErrorOf({prefix}McpErrorObject(-32602, \"Skill file not found\", null))\n    }}\n    \
+             return {prefix}McpReadSkill{op}(handlers, mcpUri, mcpPath)\n  }}\n",
             op = pascal(operation),
+            paths = paths.join(", "),
         );
     }
     for (at, operation) in held.reads().enumerate() {
@@ -3373,6 +3563,10 @@ fn shaped(template: &str, grouped: bool) -> String {
             "@@LISTED_SKILLS@@",
             &pick(LISTED_SKILLS_PLAIN, LISTED_SKILLS_TAUGHT),
         )
+        .replace("@@SKILLS_FIRST@@", &pick("", SKILLS_FIRST))
+        .replace("@@ASK_SCOPES@@", &pick("", "\n  scopes: List<String>?,"))
+        .replace("@@ASK_STDIO_SCOPES@@", &pick("", ", null"))
+        .replace("@@ASK_HTTP_SCOPES@@", &pick("", ", admitted.scopes"))
         .replace(
             "@@HOST_GROUPS@@",
             &pick("", "val groups: (@N@McpCall) -> @N@McpGroupState, "),
@@ -3576,6 +3770,8 @@ pub fn emit(declared: &ServiceDef) -> Vec<String> {
         shaped_fill(DISPATCHERS),
         shaped_fill(HTTP).replace("@SCOPES@", &scopes_table(&ScopeTable::of(service))),
         group_text(grouped, &prefix, &named, &fields),
+        fill(BUILT_SKILL, &prefix, &named, &fields),
+        filled_when(grouped || !dynamic_skills(service).is_empty(), DIGEST),
     ];
     published.retain(|text| !text.is_empty());
     published.extend(kotlin_declarations());

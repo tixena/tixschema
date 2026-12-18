@@ -21,6 +21,7 @@ use crate::service_schema::transport::mcp::groups::{
 };
 use crate::utils::ts_quoted;
 use core::fmt::Write as _;
+use core::iter::once;
 use syn::Type;
 
 const DEFAULT_TTL_MS: u64 = 0;
@@ -920,6 +921,77 @@ function __p__McpPanicked(operation: string, thrown: unknown): __N__McpAnswer {
   };
 }
 
+/** Whether the skill whose entry is the JSON `text` is built for each caller: an operation writes it, and its catalog lists its files with no digest. */
+function __p__McpBuiltSkill(text: string): boolean {
+  const files = __p__McpObject(__p__McpRead(text))?.["resources"];
+  return Array.isArray(files) && files.some((file) => __p__McpObject(file)?.["digest"] === undefined);
+}
+
+/** A failure while a listing reads a skill's files: the `-32603` of a handler that came apart as it is, any other as `-32603` with its `data`. */
+function __p__McpListingFailure(error: unknown): unknown {
+  const held = __p__McpObject(error);
+  if (held?.["code"] === -32603) return error;
+  return { code: -32603, data: held?.["data"], message: "The skills could not be read." };
+}
+
+/** `sha256:` and the SHA-256 of `bytes` in lowercase hex: the digest a listing names a skill's file by. */
+function __p__McpDigest(bytes: Uint8Array): string {
+  const rounds = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  const state = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const rotated = (word: number, by: number): number => (word >>> by) | (word << (32 - by));
+  const padded = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(bytes.length / 0x20000000));
+  view.setUint32(padded.length - 4, (bytes.length * 8) >>> 0);
+  const words = new Array<number>(64).fill(0);
+  for (let block = 0; block < padded.length; block += 64) {
+    for (let at = 0; at < 64; at += 1) {
+      if (at < 16) {
+        words[at] = view.getUint32(block + at * 4);
+        continue;
+      }
+      const far = words[at - 15] ?? 0;
+      const near = words[at - 2] ?? 0;
+      const low = rotated(far, 7) ^ rotated(far, 18) ^ (far >>> 3);
+      const high = rotated(near, 17) ^ rotated(near, 19) ^ (near >>> 10);
+      words[at] = ((words[at - 16] ?? 0) + low + (words[at - 7] ?? 0) + high) >>> 0;
+    }
+    let [alpha, beta, gamma, delta, epsilon, zeta, eta, theta] = state.map((word) => word);
+    for (let at = 0; at < 64; at += 1) {
+      const upper = rotated(epsilon ?? 0, 6) ^ rotated(epsilon ?? 0, 11) ^ rotated(epsilon ?? 0, 25);
+      const choice = ((epsilon ?? 0) & (zeta ?? 0)) ^ (~(epsilon ?? 0) & (eta ?? 0));
+      const first = ((theta ?? 0) + upper + choice + (rounds[at] ?? 0) + (words[at] ?? 0)) >>> 0;
+      const lower = rotated(alpha ?? 0, 2) ^ rotated(alpha ?? 0, 13) ^ rotated(alpha ?? 0, 22);
+      const majority = ((alpha ?? 0) & (beta ?? 0)) ^ ((alpha ?? 0) & (gamma ?? 0)) ^ ((beta ?? 0) & (gamma ?? 0));
+      [theta, eta, zeta, epsilon, delta, gamma, beta, alpha] = [
+        eta,
+        zeta,
+        epsilon,
+        ((delta ?? 0) + first) >>> 0,
+        gamma,
+        beta,
+        alpha,
+        (first + lower + majority) >>> 0,
+      ];
+    }
+    [alpha, beta, gamma, delta, epsilon, zeta, eta, theta].forEach((word, at) => {
+      state[at] = ((state[at] ?? 0) + (word ?? 0)) >>> 0;
+    });
+  }
+  return `sha256:${state.map((word) => word.toString(16).padStart(8, "0")).join("")}`;
+}
+
 /** `value` in base64: a `Uint8Array`, or the array of bytes a dispatcher writes it as. */
 function __p__McpBase64(value: unknown): string {
   const bytes = value instanceof Uint8Array ? value : Uint8Array.from(Array.isArray(value) ? value : []);
@@ -1067,6 +1139,59 @@ __ASKING__    const named = framed !== undefined ? { isServiceFault: true, fault
     if (answered === undefined || !answered.ok) return __p__McpDeclined(answered?.error, refusal);
     return { result: success(answered.value) };
   };
+  const skillFile = async (
+    ctx: Ctx,
+    operation: Extract<__N__McpOperation, { readonly kind: "skill" }>,
+    path: string,
+  ): Promise<{ readonly answer: __N__McpAnswer; readonly bytes: Uint8Array }> => {
+    const uri = `skill://${operation.name}/${path}`;
+    let bytes: Uint8Array = new Uint8Array();
+    const answer = await answering(ctx, operation.operation, operation.schema, path, "Skill file not found", (value) => {
+      const given: Record<string, unknown> = { uri };
+      if (operation.blob) {
+        const pair: ReadonlyArray<unknown> = Array.isArray(value) ? value : [];
+        const held = pair[0];
+        bytes = held instanceof Uint8Array ? held : Uint8Array.from(Array.isArray(held) ? held : []);
+        given["mimeType"] = pair[1];
+        given["blob"] = __p__McpBase64(held);
+      } else {
+        const text = path === "SKILL.md" ? `${operation.frontmatter}${String(value)}` : String(value);
+        bytes = new TextEncoder().encode(text);
+        given["mimeType"] = "text/markdown";
+        given["text"] = text;
+      }
+      return { cacheScope: "private", contents: [given], resultType: "complete", ttlMs: 0 };
+    });
+    return { answer, bytes };
+  };
+  const skillEntry = async (
+    ctx: Ctx,
+    entry: Record<string, unknown>,
+  ): Promise<{ readonly entry: unknown; readonly perCaller: boolean } | { readonly error: unknown }> => {
+    const name = __p__McpObject(entry["frontmatter"])?.["name"];
+    const operation = __p__McpOperations.find((candidate) => candidate.kind === "skill" && candidate.name === name);
+    if (operation === undefined || operation.kind !== "skill") return { entry, perCaller: false };
+    const files: Array<Record<string, unknown>> = [];
+    for (const path of operation.files) {
+      const read = await skillFile(ctx, operation, path);
+      if ("error" in read.answer) return { error: __p__McpListingFailure(read.answer.error) };
+      files.push({ digest: __p__McpDigest(read.bytes), size: read.bytes.length, uri: `skill://${operation.name}/${path}` });
+    }
+    return { entry: { frontmatter: entry["frontmatter"], resources: files, uri: entry["uri"] }, perCaller: true };
+  };
+  const listingSkills = async (ctx: Ctx): Promise<__N__McpAnswer> => {
+    const skills: Array<unknown> = [];
+    let perCaller = false;
+    for (const text of __p__McpPart.skills) {
+      const entry = __p__McpObject(__p__McpRead(text));
+      if (entry === undefined) continue;
+      const built = await skillEntry(ctx, entry);
+      if ("error" in built) return { error: built.error };
+      perCaller ||= built.perCaller;
+      skills.push(built.perCaller ? built.entry : new __N__McpRaw(text));
+    }
+    return { result: { perCaller, skills } };
+  };
   const reading = async (ctx: Ctx, call: Record<string, unknown>): Promise<__N__McpAnswer | undefined> => {
     const uri = call["uri"];
     if (typeof uri !== "string") return undefined;
@@ -1079,20 +1204,10 @@ __ASKING__    const named = framed !== undefined ? { isServiceFault: true, fault
     for (const operation of __p__McpOperations) {
       if (operation.kind !== "skill") continue;
       const root = `skill://${operation.name}/`;
-      if (!uri.startsWith(root) || uri.length === root.length) continue;
+      if (!uri.startsWith(root)) continue;
       const path = uri.slice(root.length);
-      return answering(ctx, operation.operation, operation.schema, path, "Skill file not found", (value) => {
-        const given: Record<string, unknown> = { uri };
-        if (operation.blob) {
-          const pair: ReadonlyArray<unknown> = Array.isArray(value) ? value : [];
-          given["mimeType"] = pair[1];
-          given["blob"] = __p__McpBase64(pair[0]);
-        } else {
-          given["mimeType"] = "text/markdown";
-          given["text"] = path === "SKILL.md" ? `${operation.frontmatter}${String(value)}` : value;
-        }
-        return { cacheScope: "private", contents: [given], resultType: "complete", ttlMs: 0 };
-      });
+      if (!operation.files.includes(path)) return { error: { code: -32602, message: "Skill file not found" } };
+      return (await skillFile(ctx, operation, path)).answer;
     }
     for (const operation of __p__McpOperations) {
       if (operation.kind !== "resource") continue;
@@ -1121,7 +1236,7 @@ __ASKING__    const named = framed !== undefined ? { isServiceFault: true, fault
     }
     return undefined;
   };
-  const getting = (call: Record<string, unknown>): __N__McpAnswer | undefined => {
+  const getting = async (ctx: Ctx, call: Record<string, unknown>): Promise<__N__McpAnswer | undefined> => {
     const name = typeof call["name"] === "string" ? call["name"] : undefined;
     const uri = typeof call["uri"] === "string" ? call["uri"] : undefined;
     for (const text of __p__McpPart.skills) {
@@ -1129,13 +1244,14 @@ __ASKING__    const named = framed !== undefined ? { isServiceFault: true, fault
       if (entry === undefined) continue;
       const held = __p__McpObject(entry["frontmatter"]);
       if (!((name !== undefined && held?.["name"] === name) || (uri !== undefined && entry["uri"] === uri))) continue;
-      const dynamic = entry["resources"] === "dynamic";
+      const built = await skillEntry(ctx, entry);
+      if ("error" in built) return { error: built.error };
       return {
         result: {
-          cacheScope: dynamic ? "private" : "public",
+          cacheScope: built.perCaller ? "private" : "public",
           resultType: "complete",
-          skill: new __N__McpRaw(text),
-          ttlMs: dynamic ? 0 : 300000,
+          skill: built.perCaller ? built.entry : new __N__McpRaw(text),
+          ttlMs: built.perCaller ? 0 : 300000,
         },
       };
     }
@@ -1195,7 +1311,9 @@ __PROMPTING____TASKING__  const completing = async (ctx: Ctx, call: Record<strin
       case "resources/list":
         return listing(ctx, call);
 __PROMPT_CASE____TASK_CASE__      case "skills/get":
-        return getting(call);
+        return getting(ctx, call);
+      case "skills/list":
+        return listingSkills(ctx);
       case "completion/complete":
         return completing(ctx, call);
       default:
@@ -1823,36 +1941,44 @@ const TOOLS_LIST_FILTERED: &str = r#"    case "tools/list":
 "#;
 
 const SKILLS_LIST_PLAIN: &str = r#"    case "skills/list": {
-      const skills = endpoint.parts.flatMap((part) => part.skills);
-      const dynamic = skills.some((text) => __p__McpObject(__p__McpRead(text))?.["resources"] === "dynamic");
-      return replied(200, {
-        id,
-        result: {
-          _meta: info,
-          cacheScope: dynamic ? "private" : "public",
-          resultType: "complete",
-          skills: skills.map((text) => new __N__McpRaw(text)),
-          ttlMs: dynamic ? 0 : 300000,
-        },
-      });
-    }
+      const skills: Array<unknown> = [];
+      let perCaller = false;
+@@SKILLS_PARTS@@    }
 "#;
 
 const SKILLS_LIST_TAUGHT: &str = r#"    case "skills/list": {
-      const skills = endpoint.parts.flatMap((part) => part.skills);
-      const taught = __p__McpToolsListed(endpoint);
-      const dynamic = taught || skills.some((text) => __p__McpObject(__p__McpRead(text))?.["resources"] === "dynamic");
+      const skills: Array<unknown> = [];
+      let perCaller = __p__McpToolsListed(endpoint);
+      if (perCaller) skills.push(__p__McpGroupSkillEntry(__p__McpHeldGroups(endpoint, scopes)));
+@@SKILLS_PARTS@@    }
+"#;
+
+/// What both forms of `skills/list` do after the entry of the skill of the groups: each part's
+/// skills, through its route where a skill of the endpoint is built for the caller, and from its
+/// catalog otherwise.
+const SKILLS_PARTS: &str = r#"      const built = endpoint.parts.some((part) => part.skills.some(__p__McpBuiltSkill));
+      for (let part = 0; part < endpoint.parts.length; part += 1) {
+        const answer = built ? await route(part, method, params ?? {}) : undefined;
+        if (answer !== undefined && "error" in answer) return __p__McpReplied(200, { id, error: answer.error });
+        const result = answer === undefined ? undefined : __p__McpObject(answer.result);
+        if (result === undefined) {
+          const held = endpoint.parts[part]?.skills ?? [];
+          skills.push(...held.filter((text) => !__p__McpBuiltSkill(text)).map((text) => new __N__McpRaw(text)));
+          continue;
+        }
+        if (result["perCaller"] === true) perCaller = true;
+        if (Array.isArray(result["skills"])) skills.push(...result["skills"]);
+      }
       return replied(200, {
         id,
         result: {
           _meta: info,
-          cacheScope: dynamic ? "private" : "public",
+          cacheScope: perCaller ? "private" : "public",
           resultType: "complete",
-          skills: [...(taught ? [__p__McpGroupSkillEntry()] : []), ...skills.map((text) => new __N__McpRaw(text))],
-          ttlMs: dynamic ? 0 : 300000,
+          skills,
+          ttlMs: perCaller ? 0 : 300000,
         },
       });
-    }
 "#;
 
 const HANDLE_PARAMETERS_PLAIN: &str = "  listening?: (id: unknown, params: Record<string, unknown> | undefined, info: Record<string, unknown>) => Promise<__N__McpHandled>,
@@ -2169,11 +2295,12 @@ async function __p__McpGroupSwitched(
   return __p__McpGroupResult({ on: held.filter((candidate) => now.includes(candidate.name)).map((candidate) => candidate.name) });
 }
 
-/** The entry of `skills/list` for the skill that teaches the groups. */
-function __p__McpGroupSkillEntry(): Record<string, unknown> {
+/** The entry of `skills/list` for the skill that teaches the groups, to the caller whose groups are `held`: its one file, with the digest and size of the text that caller reads. */
+function __p__McpGroupSkillEntry(held: ReadonlyArray<__p__McpHeldGroup>): Record<string, unknown> {
+  const bytes = new TextEncoder().encode(__p__McpGroupSkillText(held));
   return {
     frontmatter: { description: @@SKILL_DESCRIPTION@@, name: "mcp-tool-groups" },
-    resources: "dynamic",
+    resources: [{ digest: __p__McpDigest(bytes), size: bytes.length, uri: "skill://mcp-tool-groups/SKILL.md" }],
     uri: "skill://mcp-tool-groups/SKILL.md",
   };
 }
@@ -2204,7 +2331,14 @@ function __p__McpGroupSkill(
     const name = __p__McpNamed(params, method);
     if (name !== "mcp-tool-groups" && name !== "skill://mcp-tool-groups/SKILL.md") return undefined;
     if (!__p__McpToolsListed(endpoint)) return undefined;
-    return { result: { cacheScope: "private", resultType: "complete", skill: __p__McpGroupSkillEntry(), ttlMs: 0 } };
+    return {
+      result: {
+        cacheScope: "private",
+        resultType: "complete",
+        skill: __p__McpGroupSkillEntry(__p__McpHeldGroups(endpoint, scopes)),
+        ttlMs: 0,
+      },
+    };
   }
   if (params?.["uri"] !== "skill://mcp-tool-groups/SKILL.md" || !__p__McpToolsListed(endpoint)) return undefined;
   return {
@@ -2513,6 +2647,7 @@ fn shaped(template: &str, grouped: bool) -> String {
             "@@SKILLS_LIST@@",
             &pick(SKILLS_LIST_PLAIN, SKILLS_LIST_TAUGHT),
         )
+        .replace("@@SKILLS_PARTS@@", SKILLS_PARTS)
         .replace("@@CAPABILITIES_TAUGHT@@", &pick("", CAPABILITIES_TAUGHT))
         .replace(
             "@@CAPABILITIES_LISTENED@@",
@@ -2812,7 +2947,8 @@ fn operations(service: &ServiceDef, named: &str, prefix: &str) -> String {
          readonly operation: string;\n      \
          readonly schema: ZodType;\n      \
          readonly blob: boolean;\n      \
-         readonly frontmatter: string;\n    \
+         readonly frontmatter: string;\n      \
+         readonly files: ReadonlyArray<string>;\n    \
          }}\n  \
          | {{\n      \
          readonly kind: \"listing\";\n      \
@@ -2974,9 +3110,14 @@ fn skill_row(operation: &OperationDef) -> Option<String> {
         &operation.outcome,
         OperationOutcome::Reply { success, error: _error } if matches!(success.as_ref(), Type::Tuple(_))
     );
+    let files: Vec<String> = once("SKILL.md".to_owned())
+        .chain(operation.mcp.files.iter().map(|(path, _)| path.clone()))
+        .map(|path| ts_quoted(&path))
+        .collect();
     Some(format!(
         "  {{ kind: \"skill\", name: {name}, operation: {wire}, schema: {schema}, blob: {blob}, \
-         frontmatter: {frontmatter} }},",
+         frontmatter: {frontmatter}, files: [{files}] }},",
+        files = files.join(", "),
         name = ts_quoted(name),
         wire = ts_quoted(&operation.wire_name),
         schema = message::schema(operation),

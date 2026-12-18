@@ -243,7 +243,7 @@ pub trait ExportService<Ctx> {
     async fn export_report(&self, ctx: &Ctx, folder: String) -> Result<String, VersionError>;
 
     /// Writes the figures of the caller's workspace.
-    #[service_schema_op(mcp(skill = "workspace-figures"))]
+    #[service_schema_op(mcp(skill = "workspace-figures", files = ["figures.bin"]))]
     async fn figures_skill(
         &self,
         ctx: &Ctx,
@@ -251,7 +251,7 @@ pub trait ExportService<Ctx> {
     ) -> Result<(Vec<u8>, String), VersionError>;
 
     /// Writes the release notes of the caller's workspace: "what changed", from its latest changes.
-    #[service_schema_op(mcp(skill = "release-notes"))]
+    #[service_schema_op(mcp(skill = "release-notes", files = ["references/changes.md"]))]
     async fn release_notes_skill(&self, ctx: &Ctx, path: String) -> Result<String, VersionError>;
 }
 
@@ -278,11 +278,27 @@ impl Reporting {
 /// Answers every operation of both services, and writes down what reached it.
 #[derive(Clone, Default)]
 pub struct Archive {
+    /// The file of a skill whose read answers the declared error.
+    pub failing_file: Option<&'static str>,
+    /// The file of a skill whose read panics.
+    pub panicking_file: Option<&'static str>,
     pub reached: Arc<Mutex<Vec<String>>>,
 }
 
 impl Archive {
-    fn figures(path: &str) -> Result<(Vec<u8>, String), VersionError> {
+    /// What a read of a skill's file at `path` answers when the file is made to fail or panic.
+    fn broken(&self, path: &str) -> Option<VersionError> {
+        if self.panicking_file == Some(path) {
+            came_apart();
+        }
+        (self.failing_file == Some(path)).then(not_found)
+    }
+
+    fn figures(&self, path: &str) -> Result<(Vec<u8>, String), VersionError> {
+        self.reach(format!("workspace-figures {path}"));
+        if let Some(error) = self.broken(path) {
+            return Err(error);
+        }
         match path {
             "SKILL.md" => Ok((b"# Figures\n".to_vec(), "text/markdown".to_owned())),
             "figures.bin" => Ok((vec![0, 255, 128, 1], "application/octet-stream".to_owned())),
@@ -294,11 +310,14 @@ impl Archive {
         self.reached.lock().unwrap().push(call);
     }
 
-    fn release_notes(path: &str) -> Result<String, VersionError> {
+    fn release_notes(&self, path: &str) -> Result<String, VersionError> {
+        self.reach(format!("release-notes {path}"));
+        if let Some(error) = self.broken(path) {
+            return Err(error);
+        }
         match path {
             "SKILL.md" => Ok("# Release notes\n\nRead the changes since 2026-11-01, then write one line per change.\n".to_owned()),
             "references/changes.md" => Ok("- renamed a document\n".to_owned()),
-            "panic" => came_apart(),
             _ => Err(not_found()),
         }
     }
@@ -603,7 +622,7 @@ impl ExportService<Reporting> for Archive {
         _ctx: &Reporting,
         path: String,
     ) -> impl Future<Output = Result<(Vec<u8>, String), VersionError>> {
-        ready(Self::figures(&path))
+        ready(self.figures(&path))
     }
 
     fn release_notes_skill(
@@ -611,7 +630,7 @@ impl ExportService<Reporting> for Archive {
         _ctx: &Reporting,
         path: String,
     ) -> impl Future<Output = Result<String, VersionError>> {
-        ready(Self::release_notes(&path))
+        ready(self.release_notes(&path))
     }
 }
 
