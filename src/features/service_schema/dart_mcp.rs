@@ -31,6 +31,9 @@ use crate::service_schema::transport::mcp::groups::{
     SKILL_DESCRIPTION, skill_head,
 };
 use crate::service_schema::transport::mcp::resources::Resourced;
+use crate::service_schema::transport::mcp::skill_source::{
+    LIST_SKILLS_DESCRIPTION, READ_SKILL_DESCRIPTION,
+};
 use core::fmt::Write as _;
 use core::iter::once;
 use proc_macro2::TokenStream;
@@ -630,9 +633,9 @@ class @N@McpInFlight {
 
 /// What `@P@McpServe` writes to, and the requests it has in flight.
 class @N@McpHost@HOSTTYPE@ {
-  const @N@McpHost({required this.writer, required this.inFlight, @HOSTGROUPSARG@this.changes});
+  const @N@McpHost({required this.writer, required this.inFlight, @HOSTGROUPSARG@@HOSTSKILLSARG@this.changes});
   final @N@McpWriter writer;
-  final @N@McpInFlight inFlight;@HOSTGROUPSFIELD@
+  final @N@McpInFlight inFlight;@HOSTGROUPSFIELD@@HOSTSKILLSFIELD@
 
   /// Where `subscriptions/listen` takes its changes from; `null` where the host offers none.
   final @N@McpChanges? changes;
@@ -663,7 +666,7 @@ bool _@P@McpToolHeld(@N@McpCatalog catalog, String text, List<String>? scopes) {
   final needed = name == null ? null : catalog.toolScopes[name];
   return needed == null || needed.every(scopes.contains);
 }
-@TOOLSLISTED@
+@TOOLSLISTED@@SOURCENONE@
 Object? _@P@McpSorted(Object? value) {
   if (value is Map) {
     final keys = value.keys.map((key) => '$key').toList()..sort();
@@ -836,7 +839,7 @@ Future<({String? text, int status})> _@P@McpRespond(
   @N@McpEndpoint endpoint,
   Future<@N@McpAnswer?> Function(int part, String method, Map<String, dynamic> params) route,
   Future<({String? text, int status})> Function(Object? id, Map<String, dynamic> params, String info)? listening,
-  List<String>? scopes@GROUPSPARAM@,
+  List<String>? scopes@GROUPSPARAM@@SOURCEPARAM@,
 ) async {
   ({String? text, int status}) failed(Object? id, int status, int code, String message,
           [Object? data]) =>
@@ -890,7 +893,7 @@ Future<({String? text, int status})> _@P@McpRespond(
         _@P@McpMerge(capabilities, jsonDecode(written) as Map<String, dynamic>);
       }
     }
-@CAPTAUGHT@    final resources = capabilities['resources'];
+@CAPTAUGHT@@CAPSOURCED@    final resources = capabilities['resources'];
     if (listening != null && resources is Map<String, dynamic>) {
       resources['listChanged'] = true;
       resources['subscribe'] = true;
@@ -906,7 +909,7 @@ Future<({String? text, int status})> _@P@McpRespond(
     }));
   }
 
-@GROUPANSWER@  final catalogs = endpoint.catalogs;
+@SOURCEANSWER@@GROUPANSWER@  final catalogs = endpoint.catalogs;
   final String? field;
   final List<String> listed;
   var scope = callerNamed ? 'private' : 'public';
@@ -915,7 +918,7 @@ Future<({String? text, int status})> _@P@McpRespond(
     case 'tools/list':
       field = 'tools';
       listed = [
-        for (final catalog in catalogs)
+        @SKILLTOOLS@for (final catalog in catalogs)
           for (final tool in catalog.tools)
             if (_@P@McpToolHeld(catalog, tool, scopes)) tool,
       ];
@@ -963,7 +966,7 @@ Future<({String? text, int status})> _@P@McpRespond(
         if (skills is List) items.addAll(skills.map(_@P@McpJson));
       }
     }
-    return answered(_@P@McpObject(<String, String>{
+@SKILLSSOURCED@    return answered(_@P@McpObject(<String, String>{
       '_meta': info,
       'cacheScope': perCaller || callerNamed ? '"private"' : '"public"',
       'resultType': '"complete"',
@@ -1146,7 +1149,7 @@ Future<String?> @P@McpServe<Ctx>(
   @N@McpHost@HOSTTYPE@ host,
   Future<@N@McpAnswer?> Function(Ctx ctx, int part, String method, Map<String, dynamic> params) route,
 ) async {
-@ENDPOINTCHECK@  final message = _@P@McpMessage(text);
+@ENDPOINTCHECK@@SOURCECHECK@  final message = _@P@McpMessage(text);
   if (message != null && _@P@McpNotARequest(message) == null && !message.containsKey('id')) {
     if (message['method'] == 'notifications/cancelled') {
       final params = message['params'];
@@ -1166,7 +1169,7 @@ Future<String?> @P@McpServe<Ctx>(
         : (id, params, info) {
             leave = host.inFlight._enter(message?['id'], call);
             return _@P@McpListen(id, params, info, endpoint, call, changes);
-          }, null@GROUPARG@);@SERVENOTICE@
+          }, null@GROUPARG@@SOURCEARG@);@SERVENOTICE@
     return call.cancelled ? null : answered.text;
   } finally {
     leave?.call();
@@ -1245,7 +1248,7 @@ Future<@N@McpHttpResponse?> @P@McpServeHttp<Ctx>(
   @N@McpEndpoint endpoint,
   @N@McpAdmit<Ctx> admit,
   Future<@N@McpAnswer?> Function(Ctx ctx, int part, String method, Map<String, dynamic> params) route,@HTTPTAIL@) async {
-@ENDPOINTCHECK@  @N@McpHttpResponse respond(int status, [String? body]) => _@P@McpReplied(status, body: body);
+@ENDPOINTCHECK@@SOURCECHECK@  @N@McpHttpResponse respond(int status, [String? body]) => _@P@McpReplied(status, body: body);
   String? header(String name) => request.header(name);
 
   String error(Object? id, int code, String message) => _@P@McpJson(<String, dynamic>{
@@ -1280,7 +1283,7 @@ Future<@N@McpHttpResponse?> @P@McpServeHttp<Ctx>(
   final denied = admitted.denied;
   if (denied != null) return _@P@McpDenial(denied, settings, request);
   final ctx = admitted.ctx as Ctx;
-@HTTPGROUPING@  final String body;
+@HTTPGROUPING@@HTTPSOURCING@  final String body;
   try {
     body = utf8.decode(request.body);
   } catch (_) {
@@ -1351,7 +1354,7 @@ Future<@N@McpHttpResponse?> @P@McpServeHttp<Ctx>(
           routed = true;
           await begin();
           return _@P@McpListen(id, params, info, endpoint, call, changes);
-        }, admitted.scopes@GROUPARG@);
+        }, admitted.scopes@GROUPARG@@SOURCEARG@);
   if (!routed) return respond(answered.status, answered.text);
   final written = call.cancelled ? null : answered.text;
   if (!streams) return written == null ? respond(202) : respond(answered.status, written);
@@ -1617,6 +1620,533 @@ Future<@N@McpHttpResponse?> Function(@N@McpHttpRequest, @N@McpHttpStream) create
       );
 }";
 
+/// The types and functions of a server whose service declares `mcp(skill_source)`: the source the
+/// application hands in, the rules a listed skill passes, and what the source answers.
+const SOURCE_FUNCTIONS: &str = r#"/// One skill the source lists for a caller.
+class @N@McpSourcedSkill {
+  /// A skill named [name], described by [description], whose files other than `SKILL.md` are
+  /// [files].
+  const @N@McpSourcedSkill({required this.name, required this.description, this.files = const <String>[]});
+
+  /// What the skill is for and when to use it, at most 1024 characters.
+  final String description;
+
+  /// The paths of the skill's files other than `SKILL.md`, relative to its root.
+  final List<String> files;
+
+  /// The skill's name, by the Agent Skills rules.
+  final String name;
+}
+
+/// One file of a skill.
+sealed class @N@McpSkillFile {
+  const @N@McpSkillFile();
+}
+
+/// A text file: for `SKILL.md`, the instructions with no frontmatter.
+final class @N@McpSkillText extends @N@McpSkillFile {
+  const @N@McpSkillText(this.text);
+
+  /// The text.
+  final String text;
+}
+
+/// A file of bytes, with their content type.
+final class @N@McpSkillBlob extends @N@McpSkillFile {
+  const @N@McpSkillBlob(this.bytes, this.contentType);
+
+  /// The bytes.
+  final List<int> bytes;
+
+  /// Their content type, such as `image/png`.
+  final String contentType;
+}
+
+/// Lists and serves, for each caller, the skills kept outside the program. A source that throws is
+/// read as one that cannot answer.
+abstract interface class @N@McpSkillSource<Ctx> {
+  /// The skills the caller of this request may use, or `null` where the source cannot read them.
+  Future<List<@N@McpSourcedSkill>?> listed(Ctx ctx);
+
+  /// The file at [path] of the skill [name], or `null` where the skill holds no such file. Called
+  /// only for a name [listed] answered for this caller, and a path that is `SKILL.md` or one of the
+  /// files [listed] gave for it.
+  Future<@N@McpSkillFile?> read(Ctx ctx, String name, String path);
+}
+
+/// The source of the skills, bound to the context of one request.
+class _@P@McpSourcing {
+  _@P@McpSourcing(this._listed, this._read);
+
+  final Future<List<@N@McpSourcedSkill>?> Function() _listed;
+  final Future<@N@McpSkillFile?> Function(String name, String path) _read;
+
+  /// The skills of the caller, or `null` where the source could not answer.
+  Future<List<@N@McpSourcedSkill>?> listed() async {
+    try {
+      return await _listed();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The file, or `ok: false` where the source could not answer.
+  Future<({bool ok, @N@McpSkillFile? file})> read(String name, String path) async {
+    try {
+      return (ok: true, file: await _read(name, path));
+    } catch (_) {
+      return (ok: false, file: null);
+    }
+  }
+}
+
+/// [source] bound to the context [ctx] builds.
+_@P@McpSourcing _@P@McpSourcingOf<Ctx>(@N@McpSkillSource<Ctx> source, Ctx Function() ctx) =>
+    _@P@McpSourcing(() => source.listed(ctx()), (name, path) => source.read(ctx(), name, path));
+
+/// The error of a source that could not answer.
+const _@P@McpSkillsUnread = <String, dynamic>{'code': -32603, 'message': 'The skills could not be read.'};
+
+/// The error of a file no skill of the caller holds.
+const _@P@McpSkillMissing = <String, dynamic>{'code': -32602, 'message': 'Skill file not found'};
+
+/// Whether [name] is a skill name: 1 to 64 characters of `a-z`, `0-9` and `-`, with no `-` at
+/// either end and no two together.
+bool @P@McpSkillNameAllowed(String name) {
+  final count = name.runes.length;
+  return count >= 1 &&
+      count <= 64 &&
+      RegExp(r'^[a-z0-9-]+$').hasMatch(name) &&
+      !name.startsWith('-') &&
+      !name.endsWith('-') &&
+      !name.contains('--');
+}
+
+/// Whether [path] names a file inside a skill's root: not empty, no leading `/`, no `\`, and no
+/// segment that is empty, `.` or `..`.
+bool @P@McpSkillPathAllowed(String path) =>
+    path.isNotEmpty &&
+    !path.startsWith('/') &&
+    !path.contains(r'\') &&
+    path.split('/').every((segment) => segment.isNotEmpty && segment != '.' && segment != '..');
+
+/// Whether the source's [skill] is listed: a skill name other than the skill of the groups', a
+/// description of 1 to 1024 characters, and files whose paths are allowed, are not `SKILL.md` and
+/// are not written twice.
+bool _@P@McpSourcedAllowed(@N@McpSourcedSkill skill) {
+  final described = skill.description.runes.length;
+  return @P@McpSkillNameAllowed(skill.name) &&
+      skill.name != 'mcp-tool-groups' &&
+      described >= 1 &&
+      described <= 1024 &&
+      [
+        for (var at = 0; at < skill.files.length; at += 1)
+          @P@McpSkillPathAllowed(skill.files[at]) &&
+              skill.files[at] != 'SKILL.md' &&
+              !skill.files.sublist(0, at).contains(skill.files[at]),
+      ].every((held) => held);
+}
+
+/// The names of the skills the endpoint answers itself: its folders', its operations' and the
+/// skill of the groups.
+List<String> _@P@McpHeldSkillNames(@N@McpEndpoint endpoint) => [
+      for (final catalog in endpoint.catalogs)
+        for (final text in catalog.skills)
+          if ((jsonDecode(text) as Map<String, dynamic>)['frontmatter'] case {'name': final String name}) name,
+      if (_@P@McpToolsListed(endpoint)) 'mcp-tool-groups',
+    ];
+
+/// The skills the source lists for the caller that the endpoint answers, in name order: each that
+/// passes the rules and whose name no skill of the endpoint and no earlier one holds; `null` where
+/// the source could not answer.
+Future<List<@N@McpSourcedSkill>?> _@P@McpSourcedSkills(@N@McpEndpoint endpoint, _@P@McpSourcing sourcing) async {
+  final listed = await sourcing.listed();
+  if (listed == null) return null;
+  final placed = [for (var at = 0; at < listed.length; at += 1) (at, listed[at])]
+    ..sort((left, right) {
+      final named = left.$2.name.compareTo(right.$2.name);
+      return named != 0 ? named : left.$1.compareTo(right.$1);
+    });
+  final held = _@P@McpHeldSkillNames(endpoint);
+  final kept = <@N@McpSourcedSkill>[];
+  for (final (_, skill) in placed) {
+    if (_@P@McpSourcedAllowed(skill) && !held.contains(skill.name)) {
+      held.add(skill.name);
+      kept.add(skill);
+    }
+  }
+  return kept;
+}
+
+/// [text] as YAML reads it back: a JSON string.
+String _@P@McpJsonString(String text) {
+  final written = StringBuffer('"');
+  for (final rune in text.runes) {
+    final letter = String.fromCharCode(rune);
+    if (letter == '"') {
+      written.write(r'\"');
+    } else if (letter == r'\') {
+      written.write(r'\\');
+    } else if (letter == '\n') {
+      written.write(r'\n');
+    } else if (letter == '\r') {
+      written.write(r'\r');
+    } else if (letter == '\t') {
+      written.write(r'\t');
+    } else if (rune < 0x20) {
+      written.write('\\u${rune.toRadixString(16).padLeft(4, '0')}');
+    } else {
+      written.write(letter);
+    }
+  }
+  written.write('"');
+  return written.toString();
+}
+
+/// The frontmatter the transport writes ahead of a sourced `SKILL.md`: the name, written plain
+/// where YAML reads it as text, and the description as a JSON string.
+String _@P@McpSkillFrontmatter(String name, String description) {
+  final readsAsText = !RegExp('^[0-9]').hasMatch(name) &&
+      !const ['null', 'true', 'false', 'yes', 'no', 'on', 'off', 'y', 'n'].contains(name);
+  return '---\nname: ${readsAsText ? name : _@P@McpJsonString(name)}\ndescription: ${_@P@McpJsonString(description)}\n---\n\n';
+}
+
+/// What `resources/read` answers for the file at [path] of the sourced [skill], and the bytes its
+/// digest covers: `ok: false` where the source could not answer, and no `read` where it holds no
+/// such file.
+Future<({bool ok, ({List<int> bytes, Map<String, dynamic> content})? read})> _@P@McpSourcedFile(
+  _@P@McpSourcing sourcing,
+  @N@McpSourcedSkill skill,
+  String path,
+) async {
+  final asked = await sourcing.read(skill.name, path);
+  if (!asked.ok) return (ok: false, read: null);
+  final uri = 'skill://${skill.name}/$path';
+  return switch (asked.file) {
+    null => (ok: true, read: null),
+    @N@McpSkillText(:final text) => () {
+        final written = path == 'SKILL.md' ? '${_@P@McpSkillFrontmatter(skill.name, skill.description)}$text' : text;
+        return (
+          ok: true,
+          read: (bytes: utf8.encode(written), content: <String, dynamic>{'mimeType': 'text/markdown', 'text': written, 'uri': uri}),
+        );
+      }(),
+    @N@McpSkillBlob(:final bytes, :final contentType) => (
+        ok: true,
+        read: (bytes: bytes, content: <String, dynamic>{'blob': base64Encode(bytes), 'mimeType': contentType, 'uri': uri}),
+      ),
+  };
+}
+
+/// The entry of the sourced [skill]: each of its files read, with its digest and size; `ok: false`
+/// where the source could not answer, and no `entry` where it holds one of the files no more.
+Future<({bool ok, Map<String, dynamic>? entry})> _@P@McpSourcedEntry(
+  _@P@McpSourcing sourcing,
+  @N@McpSourcedSkill skill,
+) async {
+  final files = <Object>[];
+  for (final path in ['SKILL.md', ...skill.files]) {
+    final file = await _@P@McpSourcedFile(sourcing, skill, path);
+    final read = file.read;
+    if (!file.ok || read == null) return (ok: file.ok, entry: null);
+    files.add(<String, dynamic>{'digest': _@P@McpDigest(read.bytes), 'size': read.bytes.length, 'uri': 'skill://${skill.name}/$path'});
+  }
+  return (
+    ok: true,
+    entry: <String, dynamic>{
+      'frontmatter': <String, dynamic>{'description': skill.description, 'name': skill.name},
+      'resources': files,
+      'uri': 'skill://${skill.name}/SKILL.md',
+    },
+  );
+}
+
+/// The entries of every sourced skill the caller may use, in name order, as JSON texts; `null`
+/// where the source could not answer.
+Future<List<String>?> _@P@McpSourcedEntries(@N@McpEndpoint endpoint, _@P@McpSourcing sourcing) async {
+  final skills = await _@P@McpSourcedSkills(endpoint, sourcing);
+  if (skills == null) return null;
+  final entries = <String>[];
+  for (final skill in skills) {
+    final built = await _@P@McpSourcedEntry(sourcing, skill);
+    if (!built.ok) return null;
+    final entry = built.entry;
+    if (entry != null) entries.add(_@P@McpJson(entry));
+  }
+  return entries;
+}
+
+/// `mcp_list_skills` and `mcp_read_skill`, as JSON texts.
+List<String> _@P@McpSkillTools() => [
+      _@P@McpJson(<String, dynamic>{
+        'annotations': <String, dynamic>{'readOnlyHint': true},
+        'description': @LISTSKILLSDESC@,
+        'inputSchema': <String, dynamic>{
+          'additionalProperties': false,
+          'properties': <String, dynamic>{},
+          'required': <String>[],
+          'type': 'object',
+        },
+        'name': 'mcp_list_skills',
+        'title': 'Mcp List Skills',
+      }),
+      _@P@McpJson(<String, dynamic>{
+        'annotations': <String, dynamic>{'readOnlyHint': true},
+        'description': @READSKILLDESC@,
+        'inputSchema': <String, dynamic>{
+          'additionalProperties': false,
+          'properties': <String, dynamic>{
+            'name': <String, dynamic>{'type': 'string'},
+            'path': <String, dynamic>{'default': 'SKILL.md', 'type': 'string'},
+          },
+          'required': <String>['name'],
+          'type': 'object',
+        },
+        'name': 'mcp_read_skill',
+        'title': 'Mcp Read Skill',
+      }),
+    ];
+
+/// Every skill `skills/list` answers the caller, with its description and the paths of its files,
+/// in that order: the skill of the groups, the services' and the sourced ones; `null` where the
+/// source could not answer.
+Future<List<({String description, String name, List<String> paths})>?> _@P@McpSkillsHeld(
+  @N@McpEndpoint endpoint,
+  _@P@McpSourcing sourcing,
+) async {
+  final held = <({String description, String name, List<String> paths})>[
+    if (_@P@McpToolsListed(endpoint)) (description: @GROUPSKILLDESC@, name: 'mcp-tool-groups', paths: const ['SKILL.md']),
+  ];
+  for (final catalog in endpoint.catalogs) {
+    for (final text in catalog.skills) {
+      final entry = jsonDecode(text) as Map<String, dynamic>;
+      final frontmatter = entry['frontmatter'];
+      final name = frontmatter is Map && frontmatter['name'] is String ? frontmatter['name'] as String : '';
+      final description =
+          frontmatter is Map && frontmatter['description'] is String ? frontmatter['description'] as String : '';
+      final root = 'skill://$name/';
+      final files = entry['resources'];
+      held.add((
+        description: description,
+        name: name,
+        paths: [
+          if (files is List)
+            for (final file in files)
+              if (file is Map && file['uri'] is String && (file['uri'] as String).startsWith(root))
+                (file['uri'] as String).substring(root.length),
+        ],
+      ));
+    }
+  }
+  final sourced = await _@P@McpSourcedSkills(endpoint, sourcing);
+  if (sourced == null) return null;
+  for (final skill in sourced) {
+    held.add((description: skill.description, name: skill.name, paths: ['SKILL.md', ...skill.files]));
+  }
+  return held;
+}
+
+/// The tool result of `mcp_read_skill` refused for the argument [field].
+@N@McpAnswer _@P@McpSkillRefused(String field, String detail) {
+  final fault = @N@FaultFields(
+    issues: <@ISSUE@>[@ISSUE@(detail: detail, field: field)],
+    kind: @N@FaultKind.failedValidation,
+    operation: 'mcp_read_skill',
+  );
+  return (
+    result: <String, dynamic>{
+      'content': <Object>[
+        <String, dynamic>{'text': _@P@McpJson(<String, dynamic>{'fault': fault.toJson(), 'isServiceFault': true}), 'type': 'text'},
+      ],
+      'isError': true,
+      'resultType': 'complete',
+    },
+    error: null,
+  );
+}
+
+/// The tool result of `mcp_read_skill` from the `resources/read` answer of the file: one text block
+/// of the text as it is, or one resource block of the bytes.
+@N@McpAnswer _@P@McpSkillRead(@N@McpAnswer read) {
+  if (read.error != null) return read;
+  final result = read.result;
+  final contents = result is Map ? result['contents'] : null;
+  final content = contents is List && contents.isNotEmpty && contents.first is Map
+      ? Map<String, dynamic>.of(contents.first as Map<String, dynamic>)
+      : <String, dynamic>{};
+  final text = content['text'];
+  final block = text is String
+      ? <String, dynamic>{'text': text, 'type': 'text'}
+      : <String, dynamic>{'resource': content, 'type': 'resource'};
+  return (
+    result: <String, dynamic>{'content': <Object>[block], 'isError': false, 'resultType': 'complete'},
+    error: null,
+  );
+}
+
+/// What `resources/read` answers for [uri] where it names a sourced skill; `null` for a skill the
+/// endpoint answers itself, and for any other URI.
+Future<@N@McpAnswer?> _@P@McpSourcedRead(Object? uri, @N@McpEndpoint endpoint, _@P@McpSourcing sourcing) async {
+  if (uri is! String || !uri.startsWith('skill://')) return null;
+  final rest = uri.substring('skill://'.length);
+  final slash = rest.indexOf('/');
+  if (slash < 0) return null;
+  final name = rest.substring(0, slash);
+  final path = rest.substring(slash + 1);
+  if (_@P@McpHeldSkillNames(endpoint).contains(name)) return null;
+  final skills = await _@P@McpSourcedSkills(endpoint, sourcing);
+  if (skills == null) return (result: null, error: _@P@McpSkillsUnread);
+  final skill = skills
+      .where((candidate) => candidate.name == name && (path == 'SKILL.md' || candidate.files.contains(path)))
+      .firstOrNull;
+  if (skill == null) return (result: null, error: _@P@McpSkillMissing);
+  final file = await _@P@McpSourcedFile(sourcing, skill, path);
+  if (!file.ok) return (result: null, error: _@P@McpSkillsUnread);
+  final read = file.read;
+  if (read == null) return (result: null, error: _@P@McpSkillMissing);
+  return (
+    result: <String, dynamic>{
+      'cacheScope': 'private',
+      'contents': <Object>[read.content],
+      'resultType': 'complete',
+      'ttlMs': 0,
+    },
+    error: null,
+  );
+}
+
+/// What the source answers: `mcp_list_skills`, `mcp_read_skill`, and `skills/get` and
+/// `resources/read` of a sourced skill. `null` for any other request.
+Future<@N@McpAnswer?> _@P@McpSourceAnswer(
+  String method,
+  Map<String, dynamic> params,
+  @N@McpEndpoint endpoint,
+  _@P@McpSourcing sourcing,
+  Future<@N@McpAnswer?> Function(int part, String method, Map<String, dynamic> params) route,@SOURCEGROUPSPARAM@
+) async {
+  final tool = method == 'tools/call' ? params['name'] : null;
+  if (tool == 'mcp_list_skills') {
+    final held = await _@P@McpSkillsHeld(endpoint, sourcing);
+    if (held == null) return (result: null, error: _@P@McpSkillsUnread);
+    final structured = <String, dynamic>{
+      'skills': <Object>[for (final skill in held) <String, dynamic>{'description': skill.description, 'name': skill.name}],
+    };
+    return (
+      result: <String, dynamic>{
+        'content': <Object>[<String, dynamic>{'text': _@P@McpJson(structured), 'type': 'text'}],
+        'isError': false,
+        'resultType': 'complete',
+        'structuredContent': structured,
+      },
+      error: null,
+    );
+  }
+  if (tool == 'mcp_read_skill') {
+    final held = await _@P@McpSkillsHeld(endpoint, sourcing);
+    if (held == null) return (result: null, error: _@P@McpSkillsUnread);
+    final given = params['arguments'];
+    final arguments = given is Map ? given : const <String, dynamic>{};
+    final skill = held.where((candidate) => candidate.name == arguments['name']).firstOrNull;
+    if (skill == null) return _@P@McpSkillRefused('name', 'not the name of a skill of this server');
+    final path = arguments.containsKey('path') ? arguments['path'] : 'SKILL.md';
+    if (path is! String || !skill.paths.contains(path)) return _@P@McpSkillRefused('path', 'not a file of the skill');
+    final read = <String, dynamic>{'uri': 'skill://${skill.name}/$path'};
+@SOURCEGROUPREAD@    final sourced = await _@P@McpSourcedRead(read['uri'], endpoint, sourcing);
+    if (sourced != null) return _@P@McpSkillRead(sourced);
+    for (var part = 0; part < endpoint.catalogs.length; part += 1) {
+      final answer = await route(part, 'resources/read', read);
+      if (answer != null) return _@P@McpSkillRead(answer);
+    }
+    return (result: null, error: _@P@McpSkillMissing);
+  }
+  if (method == 'skills/get' && (params['name'] is String || params['uri'] is String)) {
+    bool named(String name) => params['name'] == name || params['uri'] == 'skill://$name/SKILL.md';
+    if (_@P@McpHeldSkillNames(endpoint).any(named)) return null;
+    final skills = await _@P@McpSourcedSkills(endpoint, sourcing);
+    if (skills == null) return (result: null, error: _@P@McpSkillsUnread);
+    final skill = skills.where((candidate) => named(candidate.name)).firstOrNull;
+    if (skill == null) return null;
+    final built = await _@P@McpSourcedEntry(sourcing, skill);
+    if (!built.ok) return (result: null, error: _@P@McpSkillsUnread);
+    final entry = built.entry;
+    if (entry == null) return null;
+    return (
+      result: <String, dynamic>{'cacheScope': 'private', 'resultType': 'complete', 'skill': entry, 'ttlMs': 0},
+      error: null,
+    );
+  }
+  if (method == 'resources/read') return _@P@McpSourcedRead(params['uri'], endpoint, sourcing);
+  return null;
+}"#;
+
+/// What a server whose service declares `mcp(skill_source)` answers ahead of the groups and the
+/// services.
+const SOURCE_ANSWER: &str = "@SOURCETOOLSLIST@  final sourced = await _@P@McpSourceAnswer(method, params, endpoint, sourcing, route@SOURCEGROUPSARG@);
+  if (sourced != null) {
+    final error = sourced.error;
+    if (error != null) {
+      return (text: _@P@McpJson(<String, dynamic>{'error': error, 'id': id, 'jsonrpc': '2.0'}), status: 200);
+    }
+    final members = Map<String, dynamic>.of(sourced.result as Map<String, dynamic>);
+    members['_meta'] = jsonDecode(info);
+    if (callerNamed && members['cacheScope'] == 'public') members['cacheScope'] = 'private';
+    return answered(_@P@McpJson(members));
+  }
+
+";
+
+/// The `tools/list` of a server with groups whose service declares `mcp(skill_source)`: the tools of
+/// the groups, then the two tools of the skills, then the services'.
+const SOURCE_TOOLS_LIST: &str = "  if (method == 'tools/list') {
+    final listed = await _@P@McpGroupList(endpoint, scopes, groups);
+    if (listed == null) {
+      return (
+        text: _@P@McpJson(<String, dynamic>{'error': _@P@McpGroupsUnread.error, 'id': id, 'jsonrpc': '2.0'}),
+        status: 200,
+      );
+    }
+    const grouping = ['mcp_list_groups', 'mcp_enable_group', 'mcp_disable_group'];
+    final at = listed.takeWhile((text) => grouping.contains((jsonDecode(text) as Map<String, dynamic>)['name'])).length;
+    final items = [...listed.sublist(0, at), ..._@P@McpSkillTools(), ...listed.sublist(at)];
+    return answered(_@P@McpObject(<String, String>{
+      '_meta': info,
+      'cacheScope': '\"private\"',
+      'resultType': '\"complete\"',
+      'tools': '[${items.join(',')}]',
+      'ttlMs': '0',
+    }));
+  }
+";
+
+/// The skills of the source at the end of a `skills/list`, which are the caller's.
+const SKILLS_SOURCED: &str = "    final sourcedEntries = await _@P@McpSourcedEntries(endpoint, sourcing);
+    if (sourcedEntries == null) {
+      return (text: _@P@McpJson(<String, dynamic>{'error': _@P@McpSkillsUnread, 'id': id, 'jsonrpc': '2.0'}), status: 200);
+    }
+    items.addAll(sourcedEntries);
+";
+
+/// The capabilities a server whose service declares `mcp(skill_source)` always offers.
+const CAPABILITIES_SOURCED: &str = "    capabilities.putIfAbsent('resources', () => <String, dynamic>{});
+    final sourcedExtensions = capabilities['extensions'];
+    final skilled = sourcedExtensions is Map<String, dynamic> ? sourcedExtensions : <String, dynamic>{};
+    skilled.putIfAbsent('io.modelcontextprotocol/skills', () => <String, dynamic>{});
+    capabilities['extensions'] = skilled;
+";
+
+/// The check of an endpoint of a server whose service does not declare `mcp(skill_source)`: it
+/// refuses a service that does.
+const SOURCE_NONE: &str = "
+/// Refuses an endpoint that holds a service that declares a skill source, which this server cannot serve.
+void _@P@McpSourceNone(@N@McpEndpoint endpoint) {
+  for (final name in endpoint.names) {
+    if (name.startsWith('skill-source:')) {
+      throw StateError('this endpoint serves no skill source, and the service ${name.substring(13)} declares one');
+    }
+  }
+}
+";
+
 /// What reading the files of a skill an operation writes needs: the bytes a read answers, and a
 /// failure while a listing reads them.
 const SKILL_HELPERS: &str = "/// The bytes a `resources/read` of a skill's file answers: its text in UTF-8, or its blob decoded.
@@ -1739,6 +2269,13 @@ const SERVE_CONTEXT_GROUPED: &str = "  Ctx context() {
 
   final grouping = _@P@McpGrouping<Ctx>(host.groups, context);
 ";
+
+/// The line of `SERVE_CONTEXT_GROUPED` that binds the groups, left out where the service declares
+/// none.
+const SERVE_GROUPING: &str = "  final grouping = _@P@McpGrouping<Ctx>(host.groups, context);\n";
+
+/// The line that binds the skill source to the context of the request.
+const SERVE_SOURCING: &str = "  final sourcing = _@P@McpSourcingOf<Ctx>(host.skills, context);\n";
 
 const SERVE_NOTICE_GROUPED: &str = "
     if (grouping.turned && !host.inFlight._toolsAnnounced) {
@@ -2475,10 +3012,174 @@ fn wrapped_table(prefix: &str, side: &str, service: &ServiceDef) -> String {
 
 /// `template` with each place a service that declares groups writes more than one that declares
 /// none filled in for the one it is.
-fn shaped(template: &str, grouped: bool) -> String {
+/// The functions that answer this service alone, by the state its context leads to: the groups,
+/// the skill source, both or neither.
+fn server_alone(grouped: bool, sourced: bool) -> String {
+    const SKILLS_DOC: &str = "/// `skills` lists and serves the skills kept outside the program.\n";
+    const SKILLS_PARAMETER: &str = "  required @N@McpSkillSource<Ctx> skills,\n";
+    match (grouped, sourced) {
+        (false, false) => SERVER_ALONE.to_owned(),
+        (true, false) => SERVER_ALONE_GROUPED.to_owned(),
+        (false, true) => SERVER_ALONE_GROUPED
+            .replace(
+                "/// `groups` keeps the groups that are on for each caller.\n",
+                SKILLS_DOC,
+            )
+            .replace(
+                "  required @N@McpGroupState<Ctx> groups,\n",
+                SKILLS_PARAMETER,
+            )
+            .replace("{required groups, changes}", "{required skills, changes}")
+            .replace(
+                "groups: groups, changes: changes",
+                "skills: skills, changes: changes",
+            )
+            .replace(
+                "        groups: groups,\n        changes: changes,",
+                "        skills: skills,\n        changes: changes,",
+            ),
+        (true, true) => SERVER_ALONE_GROUPED
+            .replace(
+                "/// `groups` keeps the groups that are on for each caller.\n",
+                &format!(
+                    "/// `groups` keeps the groups that are on for each caller.\n{SKILLS_DOC}"
+                ),
+            )
+            .replace(
+                "  required @N@McpGroupState<Ctx> groups,\n",
+                &format!("  required @N@McpGroupState<Ctx> groups,\n{SKILLS_PARAMETER}"),
+            )
+            .replace(
+                "{required groups, changes}",
+                "{required groups, required skills, changes}",
+            )
+            .replace(
+                "groups: groups, changes: changes",
+                "groups: groups, skills: skills, changes: changes",
+            )
+            .replace(
+                "        groups: groups,\n        changes: changes,",
+                "        groups: groups,\n        skills: skills,\n        changes: changes,",
+            ),
+    }
+}
+
+/// The types and functions of the skill source, for a service that declares `mcp(skill_source)`.
+fn source_text(grouped: bool, named: &str, prefix: &str) -> String {
+    let functions = SOURCE_FUNCTIONS
+        .replace("@LISTSKILLSDESC@", &quoted(LIST_SKILLS_DESCRIPTION))
+        .replace("@READSKILLDESC@", &quoted(READ_SKILL_DESCRIPTION))
+        .replace("@GROUPSKILLDESC@", &quoted(SKILL_DESCRIPTION))
+        .replace("@ISSUE@", &fault_issue_name(named))
+        .replace(
+            "@SOURCEGROUPSPARAM@",
+            if grouped {
+                "\n  List<String>? scopes,"
+            } else {
+                ""
+            },
+        )
+        .replace(
+            "@SOURCEGROUPREAD@",
+            if grouped {
+                "    final group = _@P@McpGroupSkill('resources/read', read, endpoint, scopes);\n    if (group != null) return _@P@McpSkillRead(group);\n"
+            } else {
+                ""
+            },
+        );
+    filled(&functions, named, prefix)
+}
+
+/// `template` with each place a service that declares `mcp(skill_source)` writes more filled in for
+/// the one it is, and nothing for one that declares none.
+fn sourced_shaped(template: &str, grouped: bool, sourced: bool) -> String {
+    let held = |text: &str| {
+        if sourced {
+            text.to_owned()
+        } else {
+            String::new()
+        }
+    };
+    let answered = if sourced {
+        template
+            .replace("    var perCaller = items.isNotEmpty;\n", "")
+            .replace(
+                "        if (result['perCaller'] == true) perCaller = true;\n",
+                "",
+            )
+            .replace(
+                "perCaller || callerNamed ? '\"private\"' : '\"public\"'",
+                "'\"private\"'",
+            )
+            .replace("perCaller ? '0' : '300000'", "'0'")
+    } else {
+        template.to_owned()
+    };
+    answered
+        .replace("@HOSTSKILLSARG@", &held("required this.skills, "))
+        .replace(
+            "@HOSTSKILLSFIELD@",
+            &held("\n\n  /// Lists and serves the skills kept outside the program.\n  final @N@McpSkillSource<Ctx> skills;"),
+        )
+        .replace("@SOURCEPARAM@", &held(",\n  _@P@McpSourcing sourcing"))
+        .replace(
+            "@SOURCEANSWER@",
+            &held(
+                &SOURCE_ANSWER
+                    .replace("@SOURCETOOLSLIST@", if grouped { SOURCE_TOOLS_LIST } else { "" })
+                    .replace("@SOURCEGROUPSARG@", if grouped { ", scopes" } else { "" }),
+            ),
+        )
+        .replace("@SKILLTOOLS@", &held("..._@P@McpSkillTools(),\n        "))
+        .replace("@SKILLSSOURCED@", &held(SKILLS_SOURCED))
+        .replace("@CAPSOURCED@", &held(CAPABILITIES_SOURCED))
+        .replace(
+            "@SOURCECHECK@",
+            if sourced { "" } else { "  _@P@McpSourceNone(endpoint);\n" },
+        )
+        .replace("@SOURCENONE@", if sourced { "" } else { SOURCE_NONE })
+        .replace("@SOURCEARG@", &held(", sourcing"))
+        .replace(
+            "@HTTPSOURCING@",
+            &held("  final sourcing = _@P@McpSourcingOf<Ctx>(skills, () => ctx);\n"),
+        )
+}
+
+fn shaped(template: &str, grouped: bool, sourced: bool) -> String {
+    sourced_shaped(
+        &grouped_shaped(template, grouped, sourced),
+        grouped,
+        sourced,
+    )
+}
+
+fn grouped_shaped(template: &str, grouped: bool, sourced: bool) -> String {
     let pick = |plain: &str, taught: &str| (if grouped { taught } else { plain }).to_owned();
+    let contexted =
+        |plain: &str, held: &str| (if grouped || sourced { held } else { plain }).to_owned();
+    let serve_context = match (grouped, sourced) {
+        (false, false) => String::new(),
+        (true, false) => SERVE_CONTEXT_GROUPED.to_owned(),
+        (false, true) => format!(
+            "{}{SERVE_SOURCING}",
+            SERVE_CONTEXT_GROUPED.replace(SERVE_GROUPING, "")
+        ),
+        (true, true) => format!("{SERVE_CONTEXT_GROUPED}{SERVE_SOURCING}"),
+    };
+    let http_tail = match (grouped, sourced) {
+        (false, false) => HTTP_TAIL_PLAIN.to_owned(),
+        (true, false) => HTTP_TAIL_GROUPED.to_owned(),
+        (false, true) => HTTP_TAIL_GROUPED.replace(
+            "  required @N@McpGroupState<Ctx> groups,\n",
+            "  required @N@McpSkillSource<Ctx> skills,\n",
+        ),
+        (true, true) => HTTP_TAIL_GROUPED.replace(
+            "  required @N@McpGroupState<Ctx> groups,\n",
+            "  required @N@McpGroupState<Ctx> groups,\n  required @N@McpSkillSource<Ctx> skills,\n",
+        ),
+    };
     template
-        .replace("@HOSTTYPE@", &pick("", "<Ctx>"))
+        .replace("@HOSTTYPE@", &contexted("", "<Ctx>"))
         .replace("@HOSTGROUPSARG@", &pick("", "required this.groups, "))
         .replace(
             "@HOSTGROUPSFIELD@",
@@ -2507,7 +3208,7 @@ fn shaped(template: &str, grouped: bool) -> String {
                 "  _@P@McpGroupsJoined(endpoint);\n",
             ),
         )
-        .replace("@SERVECONTEXT@", &pick("", SERVE_CONTEXT_GROUPED))
+        .replace("@SERVECONTEXT@", &serve_context)
         .replace("@SERVENOTICE@", &pick("", SERVE_NOTICE_GROUPED))
         .replace(
             "@ANNOUNCEFIELD@",
@@ -2519,13 +3220,13 @@ fn shaped(template: &str, grouped: bool) -> String {
         )
         .replace(
             "@SERVEROUTE@",
-            &pick(
+            &contexted(
                 SERVE_ROUTE_PLAIN,
                 "(part, method, params) => route(context(), part, method, params)",
             ),
         )
         .replace("@GROUPARG@", &pick("", ", grouping"))
-        .replace("@HTTPTAIL@", &pick(HTTP_TAIL_PLAIN, HTTP_TAIL_GROUPED))
+        .replace("@HTTPTAIL@", &http_tail)
         .replace(
             "@HTTPGROUPING@",
             &pick(
@@ -2620,9 +3321,10 @@ pub fn service_text(declared: &ServiceDef) -> String {
     let calls = Calls::of(service);
     let held = Resourced::of(service);
     let grouped = !service.groups.is_empty();
+    let sourced = service.skill_source;
     let (groups, tool_groups) = group_tables(service);
     let mut published = vec![
-        filled(&shaped(SERVER_HEAD, grouped), &named, &prefix)
+        filled(&shaped(SERVER_HEAD, grouped, sourced), &named, &prefix)
             .replace("@GROUPS@", &groups)
             .replace("@TOOLGROUPS@", &tool_groups)
             .replace("@TOOLSCOPES@", &tool_scope_table(service))
@@ -2670,18 +3372,13 @@ pub fn service_text(declared: &ServiceDef) -> String {
     }
     published.push(route_fn(service, &held, &named, &prefix));
     published.push(group_text(grouped, &named, &prefix));
-    if grouped || !dynamic_skills(service).is_empty() {
+    if sourced {
+        published.push(source_text(grouped, &named, &prefix));
+    }
+    if grouped || sourced || !dynamic_skills(service).is_empty() {
         published.push(filled(DIGEST, &named, &prefix));
     }
-    published.push(filled(
-        if grouped {
-            SERVER_ALONE_GROUPED
-        } else {
-            SERVER_ALONE
-        },
-        &named,
-        &prefix,
-    ));
+    published.push(filled(&server_alone(grouped, sourced), &named, &prefix));
     published
         .into_iter()
         .filter(|text| !text.is_empty())

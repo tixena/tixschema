@@ -1,10 +1,11 @@
 #### From 0.7.1 to the next release
 
-Three rules meet a crate that serves skills over `mcp`:
+Four rules meet a crate that serves skills over `mcp`:
 
 - **A skill an operation writes is listed with its files, and a file it does not list is not read**: `skills/list` and `skills/get` name each file with the digest and size of what its read answers, where they answered `"resources": "dynamic"`, so they call the operation for each file. A skill with files other than `SKILL.md` names them, `mcp(skill = "release-notes", files = ["references/changes.md"])`: with no `files`, `resources/read` of `skill://release-notes/references/changes.md` answers `-32602` `Skill file not found` and calls no operation, where it called the operation.
 - **A read that fails while a listing reads a skill's files fails the listing**: an operation that answers its declared error, or panics, for a file it lists makes `skills/list` and `skills/get` answer `-32603`.
 - **The skill `mcp-tool-groups` is listed with its one file**, the digest and size of the text the caller reads, where it was listed with `"resources": "dynamic"`.
+- **`mcp_list_skills` and `mcp_read_skill` are refused as the name of a tool**: they are the two tools of a server whose service declares `mcp(skill_source)`. A tool named so takes another name with `mcp(name = "...")`.
 
 #### From 0.6 to 0.7
 

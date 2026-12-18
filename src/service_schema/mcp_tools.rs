@@ -59,8 +59,14 @@ pub fn registry_items(service: &ServiceDef) -> TokenStream {
         .groups
         .iter()
         .map(|group| ("group", group.name.clone()));
-    let (kinds, names): (Vec<_>, Vec<_>) =
-        listed.chain(folder_skills).chain(declared_groups).unzip();
+    let source = service
+        .skill_source
+        .then(|| ("skill-source", service.ident.to_string()));
+    let (kinds, names): (Vec<_>, Vec<_>) = listed
+        .chain(folder_skills)
+        .chain(declared_groups)
+        .chain(source)
+        .unzip();
     let groups = service.groups.iter().map(|group| {
         let name = &group.name;
         let description = group.description.as_deref().map_or_else(

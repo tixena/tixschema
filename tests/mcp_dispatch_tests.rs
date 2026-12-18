@@ -103,6 +103,28 @@ mod document_mcp;
 mod skill_tests;
 
 #[cfg(test)]
+#[macro_use]
+#[path = "mcp_dispatch_tests/handbook.rs"]
+mod handbook;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/handbook_mcp.rs"]
+mod handbook_mcp;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/shelf_mcp.rs"]
+mod shelf_mcp;
+
+#[cfg(test)]
+#[macro_use]
+#[path = "mcp_dispatch_tests/serves_through.rs"]
+mod serves_through;
+
+#[cfg(test)]
+#[path = "mcp_dispatch_tests/skill_source_tests.rs"]
+mod skill_source_tests;
+
+#[cfg(test)]
 #[path = "mcp_dispatch_tests/billing_mcp.rs"]
 mod billing_mcp;
 
@@ -166,6 +188,11 @@ use approval::{ApprovalService, ApprovalServiceSchema, approval_service_schema};
 use counsel::{CounselService, CounselServiceSchema, counsel_service_schema};
 #[cfg(test)]
 use groups::{LookupService, LookupServiceSchema, lookup_service_schema};
+#[cfg(test)]
+use handbook::{
+    HandbookService, HandbookServiceSchema, ShelfService, ShelfServiceSchema,
+    handbook_service_schema, shelf_service_schema,
+};
 #[cfg(test)]
 use job::{JobService, JobServiceSchema, job_service_schema};
 #[cfg(test)]

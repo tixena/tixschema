@@ -20,6 +20,7 @@ const NON_EXHAUSTIVE_ARGUMENT: &str = "non_exhaustive";
 const MCP_ARGUMENT: &str = "mcp";
 const MCP_SKILLS_KEY: &str = "skills";
 const MCP_GROUPS_KEY: &str = "groups";
+const MCP_SKILL_SOURCE_KEY: &str = "skill_source";
 const OPENAPI_ARGUMENT: &str = "openapi";
 const OPENAPI_PATH_KEY: &str = "path";
 const OPENAPI_TITLE_KEY: &str = "title";
@@ -29,8 +30,8 @@ const UNKNOWN_ARGUMENT_MESSAGE: &str = concat!(
     "service_schema: unknown `service_schema` argument\n",
     "       the arguments are `transports`, written `transports = [\"amqp_rpc\"]`,\n",
     "       `non_exhaustive`, written bare, `openapi`, written bare or ",
-    "`openapi(title = \"...\", path = \"...\")`, and `mcp`, written `mcp(skills = \"skills\")` ",
-    "or `mcp(groups(lookups = \"...\"))`"
+    "`openapi(title = \"...\", path = \"...\")`, and `mcp`, written `mcp(skills = \"skills\")`, ",
+    "`mcp(groups(lookups = \"...\"))` or `mcp(skill_source)`"
 );
 
 const UNKNOWN_OPENAPI_KEY_MESSAGE: &str = concat!(
@@ -42,7 +43,13 @@ const UNKNOWN_MCP_KEY_MESSAGE: &str = concat!(
     "service_schema: unknown `mcp` argument\n",
     "       the arguments are `skills`, written `skills = \"skills\"`: a folder, relative to the ",
     "crate's `Cargo.toml`, with one directory for each skill, and `groups`, written ",
-    "`groups(lookups = \"Finds a document by its identifier.\")`: the groups of tools the service declares"
+    "`groups(lookups = \"Finds a document by its identifier.\")`: the groups of tools the service declares, ",
+    "and `skill_source`, written bare: the application lists and serves skills while the server runs"
+);
+
+const SKILL_SOURCE_SHAPE_MESSAGE: &str = concat!(
+    "service_schema: `skill_source` in `mcp(...)` is written bare, once\n",
+    "       write `mcp(skill_source)`: the application lists and serves the skills"
 );
 
 const OPENAPI_PATH_SHAPE_MESSAGE: &str =
@@ -74,6 +81,9 @@ pub struct ServiceArguments {
     pub non_exhaustive: bool,
     /// `Some` where the service asked for `openapi`.
     pub openapi: Option<OpenApiArguments>,
+    /// `mcp(skill_source)`: the key as written, where the application lists and serves skills
+    /// while the server runs.
+    pub skill_source: Option<Ident>,
     /// `mcp(skills = "...")`: the folder of skills the server ships, as written.
     pub skills: Option<LitStr>,
     /// The transports asked for, in the order written. Nothing sorts or dedupes it.
@@ -312,7 +322,7 @@ pub fn emit(
 /// ```text
 /// error: service_schema: unknown `service_schema` argument
 ///               the arguments are `transports`, written `transports = ["amqp_rpc"]`,
-///               `non_exhaustive`, written bare, `openapi`, written bare or `openapi(title = "...", path = "...")`, and `mcp`, written `mcp(skills = "skills")` or `mcp(groups(lookups = "..."))`
+///               `non_exhaustive`, written bare, `openapi`, written bare or `openapi(title = "...", path = "...")`, and `mcp`, written `mcp(skills = "skills")`, `mcp(groups(lookups = "..."))` or `mcp(skill_source)`
 ///   --> tests/zz_probe.rs:11:18
 ///    |
 /// 11 | #[service_schema(transport = ["amqp_rpc"])]
@@ -399,6 +409,15 @@ pub fn parse_arguments(args: TokenStream) -> Result<ServiceArguments, syn::Error
                 }
                 if nested.path.is_ident(MCP_GROUPS_KEY) {
                     return read_groups_argument(&nested, &mut read);
+                }
+                if nested.path.is_ident(MCP_SKILL_SOURCE_KEY) {
+                    let bare = !nested.input.peek(syn::Token![=]) && !nested.input.peek(Paren);
+                    let key = nested.path.get_ident().cloned();
+                    if !bare || read.skill_source.is_some() {
+                        return Err(nested.error(SKILL_SOURCE_SHAPE_MESSAGE));
+                    }
+                    read.skill_source = key;
+                    return Ok(());
                 }
                 Err(nested.error(UNKNOWN_MCP_KEY_MESSAGE))
             })?;

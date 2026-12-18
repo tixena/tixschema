@@ -4,7 +4,7 @@
 use super::prompts;
 use super::resources::{self, Resourced};
 use super::{Carried, error_carried, success_carried, writer};
-use super::{content, groups, interview, listen, mismatches, skills, tasks};
+use super::{content, groups, interview, listen, mismatches, skill_source, skills, tasks};
 use crate::features::service_schema::registry_ident;
 use crate::service_schema::mcp_tools::read_apart;
 use crate::service_schema::parse::{
@@ -42,31 +42,32 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
     );
     let contract_name = contract.to_string();
     let grouped = !service.groups.is_empty();
+    let sourced = service.skill_source;
     let constants = constants(&schema, &contract_name, grouped);
-    let types = types(grouped);
-    let endpoint_fns = endpoint_fns(grouped);
+    let types = types(grouped, sourced);
+    let endpoint_fns = endpoint_fns(grouped, sourced);
     let held = Resourced::of(service);
     let catalog = catalog(service, &schema, &held, skills::any(service));
     let route = route(service, &module, &schema, contract, &held);
     let listing = resources::listing_fns();
     let protocol = protocol();
     let answers = answers();
-    let discovery = discovery();
-    let skill_listing = skill_listing();
-    let serving = serving(&module, grouped);
-    let routing = routing(grouped);
-    let answer = answer(contract, grouped);
-    let serve_stream = serve_fns(grouped);
-    let answer_http = answer_http_fns(contract, grouped);
-    let http_fns = http_fns();
-    let http_rules = http_rules();
-    let http_authorization = http_authorization();
-    let http_entry = http_entry();
-    let http_serving = http_serving(grouped);
+    let discovery = discovery(sourced);
+    let skill_listing = skill_listing(sourced);
+    let serving = serving(&module, grouped, sourced);
+    let routing = routing(grouped, sourced);
+    let answer = answer(contract, grouped, sourced);
+    let serve_stream = serve_fns(grouped, sourced);
+    let answer_http = answer_http_fns(contract, grouped, sourced);
+    let http = [http_fns(), http_rules(), http_authorization(), http_entry()];
+    let http_serving = http_serving(grouped, sourced);
     let grouping_types = grouped.then(groups::types);
     let grouping_memory = grouped.then(groups::memory);
     let grouping_functions = grouped.then(|| groups::functions(&module));
-    let digest = (grouped || !skills::dynamic(service).is_empty()).then(skills::digest_fn);
+    let digest =
+        (grouped || sourced || !skills::dynamic(service).is_empty()).then(skills::digest_fn);
+    let (sourcing_types, sourcing_functions) =
+        skill_source::module_items(sourced, &module, grouped);
     let refusal_type = if service.operations.is_empty() {
         TokenStream::new()
     } else {
@@ -86,6 +87,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 #types
                 #refusal_type
                 #grouping_types
+                #sourcing_types
                 #grouping_memory
                 #writer_types
                 #listen_types
@@ -102,15 +104,13 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 #serve_stream
                 #answer
                 #answer_http
-                #http_fns
-                #http_rules
-                #http_authorization
-                #http_entry
+                #(#http)*
                 #http_serving
                 #writer_functions
                 #listen_functions
                 #listen_streaming
                 #grouping_functions
+                #sourcing_functions
                 #digest
             };
         }
@@ -200,8 +200,8 @@ fn route(
     let replies = declares_a_reply(service)
         .then(|| replying_helpers(module))
         .into_iter();
-    let tool_results =
-        (!tools.is_empty() || !service.groups.is_empty()).then(|| tool_results(module));
+    let tool_results = (!tools.is_empty() || !service.groups.is_empty() || service.skill_source)
+        .then(|| tool_results(module));
     let walks = mismatches::helpers(
         module,
         schema,
@@ -214,11 +214,7 @@ fn route(
     let asking = interview::any(service).then(interview::helpers);
     let blocks = (content::any(service) || content::prompt_messages(service))
         .then(|| content::helpers(service, module));
-    let base64 = (resources::reads_bytes(held)
-        || skills::reads_bytes(service)
-        || content::any(service)
-        || content::prompt_messages(service))
-    .then(resources::base64_helper);
+    let base64 = writes_base64(service, held).then(resources::base64_helper);
     let tool_call = (!tools.is_empty()).then(|| {
         quote! {
             "tools/call" => {
@@ -284,6 +280,16 @@ fn route(
             }
         }
     }
+}
+
+/// Whether the module writes `base64_encoded`: a resource, a skill or a content block answers
+/// bytes.
+fn writes_base64(service: &ServiceDef, held: &Resourced<'_>) -> bool {
+    resources::reads_bytes(held)
+        || skills::reads_bytes(service)
+        || service.skill_source
+        || content::any(service)
+        || content::prompt_messages(service)
 }
 
 /// The result of a tool call, and a fault as the text of a tool execution error.
@@ -570,7 +576,14 @@ fn carried_arm(carried: &Carried, tool: &str, is_error: bool) -> (TokenStream, T
     )
 }
 
-fn endpoint_type(grouped: bool) -> TokenStream {
+fn endpoint_type(grouped: bool, sourced: bool) -> TokenStream {
+    let source_check = (!sourced).then(|| {
+        quote! {
+            if same_text(kind, "skill-source") {
+                skill_source_needs_a_sourced_endpoint(name);
+            }
+        }
+    });
     let (groups_doc, groups_parameter, group_checks) = if grouped {
         (
             quote! {
@@ -581,35 +594,7 @@ fn endpoint_type(grouped: bool) -> TokenStream {
             quote! {
                 groups: &'static [&'static [(&'static str, ::core::option::Option<&'static str>)]],
             },
-            quote! {
-                if same_text(kind, "group") {
-                    let mut described = ::core::option::Option::None;
-                    let mut service = 0;
-                    while service < groups.len() {
-                        let mut entry = 0;
-                        while entry < groups[service].len() {
-                            let (group, text) = groups[service][entry];
-                            if same_text(group, name) {
-                                if let ::core::option::Option::Some(text) = text {
-                                    match described {
-                                        ::core::option::Option::None => described = ::core::option::Option::Some(text),
-                                        ::core::option::Option::Some(first) => {
-                                            if !same_text(first, text) {
-                                                group_with_two_descriptions(name);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            entry += 1;
-                        }
-                        service += 1;
-                    }
-                    if described.is_none() {
-                        group_without_description(name);
-                    }
-                }
-            },
+            group_checks(),
         )
     } else {
         (
@@ -649,6 +634,7 @@ fn endpoint_type(grouped: bool) -> TokenStream {
                     while position < names[service].len() {
                         let (kind, name) = names[service][position];
                         #group_checks
+                        #source_check
                         position += 1;
                     }
                     service += 1;
@@ -681,8 +667,49 @@ fn endpoint_type(grouped: bool) -> TokenStream {
     }
 }
 
+/// What `McpEndpoint::new` of a module with groups checks of each group a service names: one
+/// description at most, and at least one.
+fn group_checks() -> TokenStream {
+    quote! {
+        if same_text(kind, "group") {
+            let mut described = ::core::option::Option::None;
+            let mut service = 0;
+            while service < groups.len() {
+                let mut entry = 0;
+                while entry < groups[service].len() {
+                    let (group, text) = groups[service][entry];
+                    if same_text(group, name) {
+                        if let ::core::option::Option::Some(text) = text {
+                            match described {
+                                ::core::option::Option::None => described = ::core::option::Option::Some(text),
+                                ::core::option::Option::Some(first) => {
+                                    if !same_text(first, text) {
+                                        group_with_two_descriptions(name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    entry += 1;
+                }
+                service += 1;
+            }
+            if described.is_none() {
+                group_without_description(name);
+            }
+        }
+    }
+}
+
 /// The comparison `McpEndpoint::new` makes of two names.
-fn endpoint_fns(grouped: bool) -> TokenStream {
+fn endpoint_fns(grouped: bool, sourced: bool) -> TokenStream {
+    let source_refusal = (!sourced).then(|| {
+        quote! {
+            const fn skill_source_needs_a_sourced_endpoint(name: &str) -> ! {
+                panic!("{}", name)
+            }
+        }
+    });
     let refusals = if grouped {
         quote! {
             const fn group_without_description(name: &str) -> ! {
@@ -702,6 +729,7 @@ fn endpoint_fns(grouped: bool) -> TokenStream {
     };
     quote! {
         #refusals
+        #source_refusal
 
         /// This service as the only one of its endpoint.
         const fn alone() -> McpServer<'static> {
@@ -875,7 +903,13 @@ fn answers() -> TokenStream {
 }
 
 /// What `server/discover` and the list methods answer from the catalogs of an endpoint.
-fn discovery() -> TokenStream {
+fn discovery(sourced: bool) -> TokenStream {
+    let sourced_capabilities = sourced.then(|| {
+        quote! {
+            capabilities.entry("resources").or_insert_with(|| ::serde_json::json!({}));
+            extensions.entry("io.modelcontextprotocol/skills").or_insert_with(|| ::serde_json::json!({}));
+        }
+    });
     quote! {
         /// Whether any service of the endpoint offers the tasks extension.
         fn tasked(endpoint: &McpEndpoint) -> bool {
@@ -902,6 +936,7 @@ fn discovery() -> TokenStream {
                 capabilities.entry("resources").or_insert_with(|| ::serde_json::json!({}));
                 extensions.entry("io.modelcontextprotocol/skills").or_insert_with(|| ::serde_json::json!({}));
             }
+            #sourced_capabilities
             if listens {
                 if let ::core::option::Option::Some(::serde_json::Value::Object(resources)) = capabilities.get_mut("resources") {
                     resources.insert("listChanged".to_owned(), ::serde_json::Value::Bool(true));
@@ -968,22 +1003,26 @@ fn discovery() -> TokenStream {
 /// `listed_tools`, which only a module with no group writes: a group answers its own list.
 /// What `skills/list` answers once it is routed: whether it is, the skills of a service its route
 /// skips, and the answer that joins the services' skills.
-fn skill_listing() -> TokenStream {
-    quote! {
-
-        /// Whether a skill of the endpoint is built for each caller, so `skills/list` asks the
-        /// services: one an operation writes, whose files the catalog lists with no digest.
-        fn skills_per_caller(endpoint: &McpEndpoint) -> bool {
-            endpoint.catalogs().iter().any(|catalog| {
-                catalog()["skills"].as_array().is_some_and(|skills| {
-                    skills.iter().any(|skill| {
-                        skill["resources"]
-                            .as_array()
-                            .is_some_and(|files| files.iter().any(|file| file.get("digest").is_none()))
+fn skill_listing(sourced: bool) -> TokenStream {
+    let per_caller = (!sourced).then(|| {
+        quote! {
+            /// Whether a skill of the endpoint is built for each caller, so `skills/list` asks the
+            /// services: one an operation writes, whose files the catalog lists with no digest.
+            fn skills_per_caller(endpoint: &McpEndpoint) -> bool {
+                endpoint.catalogs().iter().any(|catalog| {
+                    catalog()["skills"].as_array().is_some_and(|skills| {
+                        skills.iter().any(|skill| {
+                            skill["resources"]
+                                .as_array()
+                                .is_some_and(|files| files.iter().any(|file| file.get("digest").is_none()))
+                        })
                     })
                 })
-            })
+            }
         }
+    });
+    quote! {
+        #per_caller
 
         /// The skills of `catalog` whose every file it lists with a digest: what a service the
         /// application does not route lists, so a skill built for the caller is never listed
@@ -1053,22 +1092,33 @@ fn filtered_tools_list() -> TokenStream {
 }
 
 /// The expressions that answer `tools/list` and `skills/list` ahead of a service.
-fn list_methods(grouped: bool) -> (TokenStream, TokenStream) {
-    if grouped {
-        (
-            quote! { "tools/list" => return Begun::Routed(request), },
-            quote! { tools_listed(server.endpoint()) || skills_per_caller(server.endpoint()) },
-        )
+fn list_methods(grouped: bool, sourced: bool) -> (TokenStream, TokenStream) {
+    let tools = match (grouped, sourced) {
+        (true, _) => quote! { "tools/list" => return Begun::Routed(request), },
+        (false, false) => {
+            quote! { "tools/list" => ::core::result::Result::Ok(listed_tools(server)), }
+        }
+        (false, true) => quote! {
+            "tools/list" => ::core::result::Result::Ok(with_skill_tools(listed_tools(server))),
+        },
+    };
+    let routed = if grouped {
+        quote! { tools_listed(server.endpoint()) || skills_per_caller(server.endpoint()) }
     } else {
-        (
-            quote! { "tools/list" => ::core::result::Result::Ok(listed_tools(server)), },
-            quote! { skills_per_caller(server.endpoint()) },
-        )
-    }
+        quote! { skills_per_caller(server.endpoint()) }
+    };
+    let skills = if sourced {
+        quote! { "skills/list" => return Begun::Routed(request), }
+    } else {
+        quote! {
+            "skills/list" if #routed => return Begun::Routed(request),
+            "skills/list" => ::core::result::Result::Ok(listed(server.endpoint(), "skills")),
+        }
+    };
+    (tools, skills)
 }
 
-/// `serve`, and what it does ahead of asking a service.
-fn serving(module: &Ident, grouped: bool) -> TokenStream {
+fn serving(module: &Ident, grouped: bool, sourced: bool) -> TokenStream {
     let (settle, begun_parameters) = if grouped {
         (quote! { Begun::Routed(request) }, quote! { text: &str })
     } else {
@@ -1077,7 +1127,7 @@ fn serving(module: &Ident, grouped: bool) -> TokenStream {
             quote! { text: &str, server: &McpServer<'_>, listens: bool },
         )
     };
-    let (tools_list, skills_routed) = list_methods(grouped);
+    let (tools_list, skills_list) = list_methods(grouped, sourced);
     let filtered_list = (!grouped).then(filtered_tools_list);
     quote! {
         #filtered_list
@@ -1107,8 +1157,7 @@ fn serving(module: &Ident, grouped: bool) -> TokenStream {
                     ::core::result::Result::Ok(listed(server.endpoint(), "resourceTemplates"))
                 }
                 "prompts/list" => ::core::result::Result::Ok(listed(server.endpoint(), "prompts")),
-                "skills/list" if #skills_routed => return Begun::Routed(request),
-                "skills/list" => ::core::result::Result::Ok(listed(server.endpoint(), "skills")),
+                #skills_list
                 "resources/list" => return Begun::Routed(request),
                 "subscriptions/listen" if listens => return Begun::Routed(request),
                 method @ ("tasks/get" | "tasks/cancel" | "tasks/update") if tasked(server.endpoint()) => {
@@ -1218,6 +1267,17 @@ fn grouped_bound(grouped: bool) -> TokenStream {
     }
 }
 
+/// What the module's entry points add to the bound of their `Ctx`: `McpGrouped` where the service
+/// declares groups, and `McpSkilled` where it declares `mcp(skill_source)`.
+fn ctx_bound(grouped: bool, sourced: bool) -> TokenStream {
+    let grouping = grouped_bound(grouped);
+    if sourced {
+        quote! { #grouping + McpSkilled }
+    } else {
+        grouping
+    }
+}
+
 /// The call of `started`: the grouped form leaves a request's answer to `settled_after_seen`, so
 /// it takes neither the server nor `listens`.
 fn started_call(grouped: bool, server: &TokenStream, in_flight: &TokenStream) -> TokenStream {
@@ -1254,8 +1314,8 @@ fn route_type() -> TokenStream {
 }
 
 /// `serve`, and what it does around the services it asks.
-fn routing(grouped: bool) -> TokenStream {
-    let bound = grouped_bound(grouped);
+fn routing(grouped: bool, sourced: bool) -> TokenStream {
+    let bound = ctx_bound(grouped, sourced);
     let scopes_parameter = scopes_parameter(grouped);
     let (started_parameters, begun_call) = if grouped {
         (
@@ -1280,7 +1340,8 @@ fn routing(grouped: bool) -> TokenStream {
             }
         }
     });
-    let skills_by_services = skills_by_services(grouped);
+    let skills_by_services = skills_by_services(grouped, sourced);
+    let by_source = by_services_source(grouped, sourced);
     quote! {
         /// What a message needs before a service is asked: `Ok` with the request that `route`
         /// is to answer, or `Err` with the answer it has already. A `notifications/cancelled`
@@ -1318,6 +1379,7 @@ fn routing(grouped: bool) -> TokenStream {
         where
             Ctx: ::core::marker::Sync #bound,
         {
+            #by_source
             #by_groups
             let method = request["method"].as_str().unwrap_or_default();
             #skills_by_services
@@ -1364,8 +1426,13 @@ fn routing(grouped: bool) -> TokenStream {
 
 /// The `skills/list` of `put_to_services`: each service's skills through its route, and those of
 /// the catalog of a service the route skips.
-fn skills_by_services(grouped: bool) -> TokenStream {
+fn skills_by_services(grouped: bool, sourced: bool) -> TokenStream {
     let first_skill = first_skill(grouped, &quote! { endpoint });
+    let answered = sourced_listing(
+        sourced,
+        &quote! { endpoint },
+        &quote! { skills_answered(#first_skill, answers) },
+    );
     quote! {
             if method == "skills/list" {
                 let mut answers = ::std::vec::Vec::new();
@@ -1382,9 +1449,90 @@ fn skills_by_services(grouped: bool) -> TokenStream {
                         }
                     }
                 }
-                return ::core::option::Option::Some(::core::result::Result::Ok(skills_answered(#first_skill, answers)));
+                #answered
             }
     }
+}
+
+/// `by_source` in `put_to_services`, which reads a file through every service's `route`.
+fn by_services_source(grouped: bool, sourced: bool) -> Option<TokenStream> {
+    by_source(
+        grouped,
+        sourced,
+        &quote! { endpoint },
+        &quote! {
+            for part in 0..endpoint.catalogs().len() {
+                if let ::core::option::Option::Some(answered) = route(ctx, part, "resources/read", &read["params"]).await {
+                    return ::core::option::Option::Some(answered.map(skill_tool_result));
+                }
+            }
+        },
+    )
+}
+
+/// The statement that answers a routed `skills/list` with `listed`, the services' answer: with the
+/// sourced skills after theirs, in a module whose service declares `mcp(skill_source)`.
+fn sourced_listing(sourced: bool, endpoint: &TokenStream, listed: &TokenStream) -> TokenStream {
+    if sourced {
+        quote! {
+            return ::core::option::Option::Some(match sourced_entries(#endpoint, ctx).await {
+                ::core::result::Result::Ok(entries) => ::core::result::Result::Ok(with_sourced(#listed, entries)),
+                ::core::result::Result::Err(refused) => ::core::result::Result::Err(refused),
+            });
+        }
+    } else {
+        quote! {
+            return ::core::option::Option::Some(::core::result::Result::Ok(#listed));
+        }
+    }
+}
+
+/// What a module whose service declares `mcp(skill_source)` answers ahead of the groups and the
+/// services: `mcp_read_skill`, which reads the file through the group skill, the source or the
+/// services as `resources/read` would (`read_services`), then `put_to_sourced`.
+fn by_source(
+    grouped: bool,
+    sourced: bool,
+    endpoint: &TokenStream,
+    read_services: &TokenStream,
+) -> Option<TokenStream> {
+    if !sourced {
+        return None;
+    }
+    let scopes = if grouped {
+        quote! { , scopes }
+    } else {
+        TokenStream::new()
+    };
+    let group_read = grouped.then(|| {
+        quote! {
+            if let ::core::option::Option::Some(answered) = put_group_skill(&read, #endpoint, scopes) {
+                return ::core::option::Option::Some(::core::result::Result::Ok(skill_tool_result(answered)));
+            }
+        }
+    });
+    Some(quote! {
+        if request["method"] == "tools/call" && request["params"]["name"] == "mcp_read_skill" {
+            let held = match skills_held(#endpoint, ctx).await {
+                ::core::result::Result::Ok(held) => held,
+                ::core::result::Result::Err(refused) => return ::core::option::Option::Some(::core::result::Result::Err(refused)),
+            };
+            let uri = match asked_skill_file(&request["params"]["arguments"], &held) {
+                ::core::result::Result::Ok(uri) => uri,
+                ::core::result::Result::Err(refused) => return ::core::option::Option::Some(::core::result::Result::Ok(refused)),
+            };
+            let read = ::serde_json::json!({ "method": "resources/read", "params": { "uri": uri } });
+            #group_read
+            if let ::core::option::Option::Some(answered) = put_to_sourced(&read, #endpoint, ctx #scopes).await {
+                return ::core::option::Option::Some(answered.map(skill_tool_result));
+            }
+            #read_services
+            return ::core::option::Option::Some(::core::result::Result::Err(error_object(-32602, "Skill file not found", ::core::option::Option::None)));
+        }
+        if let ::core::option::Option::Some(answered) = put_to_sourced(request, #endpoint, ctx #scopes).await {
+            return ::core::option::Option::Some(answered);
+        }
+    })
 }
 
 /// The entry `skills/list` puts ahead of the services' skills: the skill of the groups, built for
@@ -1400,9 +1548,9 @@ fn first_skill(grouped: bool, endpoint: &TokenStream) -> TokenStream {
 }
 
 /// `serve` over a stream of lines.
-fn serve_fns(grouped: bool) -> TokenStream {
+fn serve_fns(grouped: bool, sourced: bool) -> TokenStream {
     let route_type = route_type();
-    let bound = grouped_bound(grouped);
+    let bound = ctx_bound(grouped, sourced);
     let none = scopes_argument(grouped, &quote! { ::core::option::Option::None });
     let unannounced = unannounced(grouped, &quote! { host.in_flight() });
     let started = started_call(
@@ -1499,11 +1647,11 @@ fn serve_fns(grouped: bool) -> TokenStream {
     }
 }
 
-fn answer(contract: &Ident, grouped: bool) -> TokenStream {
-    let bound = grouped_bound(grouped);
+fn answer(contract: &Ident, grouped: bool, sourced: bool) -> TokenStream {
+    let bound = ctx_bound(grouped, sourced);
     let none = scopes_argument(grouped, &quote! { ::core::option::Option::None });
     let unannounced = unannounced(grouped, &quote! { in_flight });
-    let alone = put_to_alone(contract, grouped);
+    let alone = put_to_alone(contract, grouped, sourced);
     let started = started_call(
         grouped,
         &quote! { &alone() },
@@ -1598,8 +1746,8 @@ fn answer(contract: &Ident, grouped: bool) -> TokenStream {
 }
 
 /// `put_to_services` for this service alone.
-fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
-    let bound = grouped_bound(grouped);
+fn put_to_alone(contract: &Ident, grouped: bool, sourced: bool) -> TokenStream {
+    let bound = ctx_bound(grouped, sourced);
     let scopes_parameter = scopes_parameter(grouped);
     let by_groups = grouped.then(|| {
         quote! {
@@ -1609,6 +1757,21 @@ fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
         }
     });
     let first_skill = first_skill(grouped, &quote! { &ALONE });
+    let answered = sourced_listing(
+        sourced,
+        &quote! { &ALONE },
+        &quote! { skills_answered(#first_skill, answers) },
+    );
+    let by_source = by_source(
+        grouped,
+        sourced,
+        &quote! { &ALONE },
+        &quote! {
+            if let ::core::option::Option::Some(answered) = route("resources/read", &read["params"], svc, ctx).await {
+                return ::core::option::Option::Some(answered.map(skill_tool_result));
+            }
+        },
+    );
     quote! {
         /// `put_to_services` for this service alone.
         async fn put_to_service<Svc, Ctx>(
@@ -1621,6 +1784,7 @@ fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
             Svc: $crate::#contract<Ctx> + ::core::marker::Sync,
             Ctx: ::core::marker::Send + ::core::marker::Sync #bound,
         {
+            #by_source
             #by_groups
             let method = request["method"].as_str().unwrap_or_default();
             if method == "skills/list" {
@@ -1631,7 +1795,7 @@ fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
                     }
                     ::core::option::Option::None => ::std::vec::Vec::new(),
                 };
-                return ::core::option::Option::Some(::core::result::Result::Ok(skills_answered(#first_skill, answers)));
+                #answered
             }
             if method == "resources/list" {
                 let (_start, own, first) = match listing_start(request, ALONE.catalogs().len()) {
@@ -1650,8 +1814,8 @@ fn put_to_alone(contract: &Ident, grouped: bool) -> TokenStream {
 }
 
 /// `answer_http` and its core.
-fn answer_http_fns(contract: &Ident, grouped: bool) -> TokenStream {
-    let bound = grouped_bound(grouped);
+fn answer_http_fns(contract: &Ident, grouped: bool, sourced: bool) -> TokenStream {
+    let bound = ctx_bound(grouped, sourced);
     let held = scopes_argument(grouped, &quote! { server.scopes() });
     let seen = http_seen(grouped, &quote! { &server });
     let started = started_call(
@@ -1939,8 +2103,8 @@ fn server_and_settings_types() -> TokenStream {
 }
 
 /// The enum and structs the dispatcher publishes or reads, with their impls.
-fn types(grouped: bool) -> TokenStream {
-    let endpoint = endpoint_type(grouped);
+fn types(grouped: bool, sourced: bool) -> TokenStream {
+    let endpoint = endpoint_type(grouped, sourced);
     let settings = server_and_settings_types();
     let admitted = admitted_type();
     quote! {
@@ -2319,9 +2483,9 @@ fn http_entry() -> TokenStream {
 }
 
 /// `serve_http`, and the answer it writes around the services it asks.
-fn http_serving(grouped: bool) -> TokenStream {
+fn http_serving(grouped: bool, sourced: bool) -> TokenStream {
     let route_type = route_type();
-    let bound = grouped_bound(grouped);
+    let bound = ctx_bound(grouped, sourced);
     let held = scopes_argument(grouped, &quote! { server.scopes() });
     let seen = http_seen(grouped, &quote! { &server });
     let started = started_call(

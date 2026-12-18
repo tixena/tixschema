@@ -19,6 +19,9 @@ use crate::service_schema::transport::mcp::groups::{
     DISABLE_GROUP_DESCRIPTION, ENABLE_GROUP_DESCRIPTION, LIST_GROUPS_DESCRIPTION,
     SKILL_DESCRIPTION, skill_head,
 };
+use crate::service_schema::transport::mcp::skill_source::{
+    LIST_SKILLS_DESCRIPTION, READ_SKILL_DESCRIPTION,
+};
 use crate::utils::ts_quoted;
 use core::fmt::Write as _;
 use core::iter::once;
@@ -287,7 +290,7 @@ export class __N__McpInFlight {
 /** What `serve` writes to, and the requests it has in flight. */
 export type __N__McpHost@@HOST_PARAMETER@@ = {
   readonly writer: __N__McpWriter;
-  readonly inFlight: __N__McpInFlight;@@HOST_GROUPS@@
+  readonly inFlight: __N__McpInFlight;@@HOST_GROUPS@@@@HOST_SKILLS@@
   /** Where `subscriptions/listen` takes its changes from; absent where the host offers none. */
   readonly changes?: __N__McpChanges;
 };
@@ -400,7 +403,7 @@ function __p__McpCapabilities(endpoint: __N__McpEndpoint, listens: boolean): Rec
       if (held !== undefined) __p__McpJoined(merged, held);
     }
   }
-@@CAPABILITIES_TAUGHT@@  const resources = __p__McpObject(merged["resources"]);
+@@CAPABILITIES_TAUGHT@@@@CAPABILITIES_SOURCED@@  const resources = __p__McpObject(merged["resources"]);
   if (listens && resources !== undefined) {
     resources["listChanged"] = true;
     resources["subscribe"] = true;
@@ -607,7 +610,7 @@ async function __p__McpHandle(
   if (method.startsWith("tasks/") && !__p__McpTasked(endpoint)) {
     return __p__McpRefused(id, 404, -32601, `Method not found: ${method}`);
   }
-@@GROUP_ANSWER@@  switch (method) {
+@@SOURCE_ANSWER@@@@GROUP_ANSWER@@  switch (method) {
     case "server/discover":
       return replied(200, {
         id,
@@ -709,7 +712,7 @@ export function __p__McpEndpoint<const Parts extends ReadonlyArray<__N__McpPart>
     }
     for (const name of part.names) seen.add(name);
   }
-@@ENDPOINT_GROUPS@@  return { parts: held };
+@@ENDPOINT_GROUPS@@@@ENDPOINT_SOURCE@@  return { parts: held };
 }";
 
 const SERVE: &str = r#"/**
@@ -755,7 +758,7 @@ export async function __p__McpServe<Ctx>(
       instructions,
       endpoint,
 @@SERVE_ROUTE@@
-      listening,@@SERVE_TAIL@@
+      listening,@@SERVE_TAIL@@@@SERVE_SOURCE_TAIL@@
     );@@SERVE_NOTICE@@
     return call.cancelled ? undefined : handled.text;
   } finally {
@@ -1638,7 +1641,7 @@ export async function __p__McpServeHttp<Ctx>(
   endpoint: __N__McpEndpoint,
   admit: (request: __N__McpHttpRequest, call: __N__McpCall) => Promise<__N__McpAdmitted<Ctx>>,
   route: (ctx: Ctx, part: number, method: string, params: unknown) => Promise<__N__McpAnswer | undefined>,
-@@HTTP_GROUPS@@  changes?: __N__McpChanges,
+@@HTTP_GROUPS@@@@HTTP_SKILLS@@  changes?: __N__McpChanges,
 ): Promise<__N__McpHttpResponse | undefined> {
   if (settings.oauth !== undefined) {
     const path = request.path.split(/[?#]/)[0];
@@ -1664,7 +1667,7 @@ export async function __p__McpServeHttp<Ctx>(
   const admitted = await admit(request, call);
   if ("denied" in admitted) return __p__McpDenial(admitted.denied, settings, request);
   const { ctx } = admitted;
-@@HTTP_GROUPING@@  const callerNamed = admitted.serverName !== undefined;
+@@HTTP_GROUPING@@@@HTTP_SOURCING@@  const callerNamed = admitted.serverName !== undefined;
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(request.body);
@@ -1728,7 +1731,7 @@ export async function __p__McpServeHttp<Ctx>(
       return call.cancelled && streams ? undefined : route(ctx, part, called, given);
     },
     listening,
-    admitted.scopes,@@HTTP_TAIL@@
+    admitted.scopes,@@HTTP_TAIL@@@@HTTP_SOURCE_TAIL@@
   );
   if (!asked.routed) return __p__McpHttpReplied(handled);
   const answered = call.cancelled ? undefined : handled.text;
@@ -1748,7 +1751,7 @@ const FACTORIES: &str = "/**
  * service alone: usable as it is over stdio, one line in and one line out. `ctx` builds the
  * handler's context from the request in flight, `writer` takes what the request writes beyond its
  * answer, and `inFlight` lists the requests that `notifications/cancelled` can reach. `changes`
- * is the application's source of changes: where it is handed in, `subscriptions/listen` is answered.
+ * is the application's source of changes: where it is handed in, `subscriptions/listen` is answered.@@FACTORY_SKILLS_DOC@@
  */
 export function create__N__McpDispatcher<Ctx>(
   impl: __DRIVEN__,
@@ -1757,19 +1760,19 @@ export function create__N__McpDispatcher<Ctx>(
   text: string,
   ctx: (call: __N__McpCall) => Ctx,
   writer: __N__McpWriter,
-  inFlight: __N__McpInFlight,
+  inFlight: __N__McpInFlight,@@FACTORY_SKILLS@@
   changes?: __N__McpChanges,
 ) => Promise<string | undefined> {
   const route = create__N__McpRoute(impl, onFault);
   const endpoint = __p__McpEndpoint(__p__McpPart);
-  return (text, ctx, writer, inFlight, changes) =>
+  return (text, ctx, writer, inFlight@@FACTORY_SKILLS_NAME@@, changes) =>
     __p__McpServe(
       text,
       __p__McpServerName,
       __p__McpInstructions,
       endpoint,
       ctx,
-      changes === undefined ? { writer, inFlight } : { writer, inFlight, changes },
+      changes === undefined ? { writer, inFlight@@FACTORY_SKILLS_NAME@@ } : { writer, inFlight@@FACTORY_SKILLS_NAME@@, changes },
       (built, part, method, params) =>
         part === 0 ? route(built, method, params) : Promise.resolve(undefined),
     );
@@ -1779,7 +1782,7 @@ export function create__N__McpDispatcher<Ctx>(
 export function create__N__McpHttpDispatcher<Ctx>(
   impl: __DRIVEN__,
   settings: __N__McpHttpSettings,
-  admit: (request: __N__McpHttpRequest, call: __N__McpCall) => Promise<__N__McpAdmitted<Ctx>>,
+  admit: (request: __N__McpHttpRequest, call: __N__McpCall) => Promise<__N__McpAdmitted<Ctx>>,@@FACTORY_SKILLS@@
   changes?: __N__McpChanges,
   onFault?: (fault: __N__Fault) => void,
 ): (request: __N__McpHttpRequest, stream: __N__McpHttpStream) => Promise<__N__McpHttpResponse | undefined> {
@@ -1794,10 +1797,415 @@ export function create__N__McpHttpDispatcher<Ctx>(
       __p__McpInstructions,
       endpoint,
       admit,
-      (ctx, part, method, params) => (part === 0 ? route(ctx, method, params) : Promise.resolve(undefined)),
+      (ctx, part, method, params) => (part === 0 ? route(ctx, method, params) : Promise.resolve(undefined)),@@FACTORY_SKILLS_PASS@@
       changes,
     );
 }";
+
+/// The types and functions of a server whose service declares `mcp(skill_source)`: the source the
+/// application hands in, the rules a listed skill passes, and what the source answers.
+const SOURCE_FUNCTIONS: &str = r#"/** One skill the source lists for a caller. */
+export type __N__McpSourcedSkill = {
+  /** What the skill is for and when to use it, at most 1024 characters. */
+  readonly description: string;
+  /** The paths of the skill's files other than `SKILL.md`, relative to its root. */
+  readonly files: ReadonlyArray<string>;
+  /** The skill's name, by the Agent Skills rules. */
+  readonly name: string;
+};
+
+/** One file of a skill: text, for `SKILL.md` the instructions with no frontmatter, or bytes with their content type. */
+export type __N__McpSkillFile = { readonly text: string } | { readonly bytes: Uint8Array; readonly contentType: string };
+
+/** Lists and serves, for each caller, the skills kept outside the program. A source that cannot answer answers `{ ok: false }`. */
+export type __N__McpSkillSource<Ctx> = {
+  /** The skills the caller of this request may use. */
+  listed(ctx: Ctx): Promise<{ readonly ok: true; readonly value: ReadonlyArray<__N__McpSourcedSkill> } | { readonly ok: false }>;
+  /** The file at `path` of the skill `name`, or `null` where the skill holds no such file. Called only for a name `listed` answered for this caller, and a path that is `SKILL.md` or one of the files `listed` gave for it. */
+  read(ctx: Ctx, name: string, path: string): Promise<{ readonly ok: true; readonly value: __N__McpSkillFile | null } | { readonly ok: false }>;
+};
+
+/** The source of the skills, bound to the context of one request; `undefined` where it could not answer. */
+type __p__McpSourcing = {
+  readonly listed: () => Promise<ReadonlyArray<__N__McpSourcedSkill> | undefined>;
+  readonly read: (name: string, path: string) => Promise<__N__McpSkillFile | null | undefined>;
+};
+
+/** `source` bound to the context `ctx` builds; a source that rejects is read as one that cannot answer. */
+function __p__McpSourcing<Ctx>(source: __N__McpSkillSource<Ctx>, ctx: () => Ctx): __p__McpSourcing {
+  return {
+    listed: async () => {
+      try {
+        const answered = await source.listed(ctx());
+        return answered.ok ? answered.value : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    read: async (name, path) => {
+      try {
+        const answered = await source.read(ctx(), name, path);
+        return answered.ok ? answered.value : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  };
+}
+
+/** The error of a source that could not answer. */
+const __p__McpSkillsUnreadError = { code: -32603, message: "The skills could not be read." };
+
+/** The `-32603` of a source that could not answer. */
+const __p__McpSkillsUnread: __N__McpAnswer = { error: __p__McpSkillsUnreadError };
+
+/** Whether `name` is a skill name: 1 to 64 characters of `a-z`, `0-9` and `-`, with no `-` at either end and no two together. */
+export function __p__McpSkillNameAllowed(name: string): boolean {
+  const count = Array.from(name).length;
+  return count >= 1 && count <= 64 && /^[a-z0-9-]+$/.test(name) && !name.startsWith("-") && !name.endsWith("-") && !name.includes("--");
+}
+
+/** Whether `path` names a file inside a skill's root: not empty, no leading `/`, no `\`, and no segment that is empty, `.` or `..`. */
+export function __p__McpSkillPathAllowed(path: string): boolean {
+  return (
+    path !== "" &&
+    !path.startsWith("/") &&
+    !path.includes("\\") &&
+    path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..")
+  );
+}
+
+/** Whether the source's `skill` is listed: a skill name other than the skill of the groups', a description of 1 to 1024 characters, and files whose paths are allowed, are not `SKILL.md` and are not written twice. */
+function __p__McpSourcedAllowed(skill: __N__McpSourcedSkill): boolean {
+  const described = Array.from(skill.description).length;
+  return (
+    __p__McpSkillNameAllowed(skill.name) &&
+    skill.name !== "mcp-tool-groups" &&
+    described >= 1 &&
+    described <= 1024 &&
+    skill.files.every((path, at) => __p__McpSkillPathAllowed(path) && path !== "SKILL.md" && !skill.files.slice(0, at).includes(path))
+  );
+}
+
+/** The names of the skills the endpoint answers itself: its folders', its operations' and the skill of the groups. */
+function __p__McpHeldSkillNames(endpoint: __N__McpEndpoint): Array<string> {
+  const names: Array<string> = [];
+  for (const part of endpoint.parts) {
+    for (const text of part.skills) {
+      const name = __p__McpObject(__p__McpObject(__p__McpRead(text))?.["frontmatter"])?.["name"];
+      if (typeof name === "string") names.push(name);
+    }
+  }
+  if (__p__McpToolsListed(endpoint)) names.push("mcp-tool-groups");
+  return names;
+}
+
+/** The skills the source lists for the caller that the endpoint answers, in name order: each that passes the rules and whose name no skill of the endpoint and no earlier one holds; `undefined` where the source could not answer. */
+async function __p__McpSourcedSkills(
+  endpoint: __N__McpEndpoint,
+  sourcing: __p__McpSourcing,
+): Promise<ReadonlyArray<__N__McpSourcedSkill> | undefined> {
+  const listed = await sourcing.listed();
+  if (listed === undefined) return undefined;
+  const sorted = [...listed].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  const held = __p__McpHeldSkillNames(endpoint);
+  const kept: Array<__N__McpSourcedSkill> = [];
+  for (const skill of sorted) {
+    if (__p__McpSourcedAllowed(skill) && !held.includes(skill.name)) {
+      held.push(skill.name);
+      kept.push(skill);
+    }
+  }
+  return kept;
+}
+
+/** `text` as YAML reads it back: a JSON string. */
+function __p__McpJsonString(text: string): string {
+  let written = '"';
+  for (const letter of text) {
+    const code = letter.codePointAt(0) ?? 0;
+    if (letter === '"') written += '\\"';
+    else if (letter === "\\") written += "\\\\";
+    else if (letter === "\n") written += "\\n";
+    else if (letter === "\r") written += "\\r";
+    else if (letter === "\t") written += "\\t";
+    else if (code < 0x20) written += `\\u${code.toString(16).padStart(4, "0")}`;
+    else written += letter;
+  }
+  return `${written}"`;
+}
+
+/** The frontmatter the transport writes ahead of a sourced `SKILL.md`: the name, written plain where YAML reads it as text, and the description as a JSON string. */
+function __p__McpSkillFrontmatter(name: string, description: string): string {
+  const readsAsText = !/^[0-9]/.test(name) && !["null", "true", "false", "yes", "no", "on", "off", "y", "n"].includes(name);
+  return `---\nname: ${readsAsText ? name : __p__McpJsonString(name)}\ndescription: ${__p__McpJsonString(description)}\n---\n\n`;
+}
+
+/** What `resources/read` answers for the file at `path` of the sourced `skill`, and the bytes its digest covers; `null` where the source holds no such file, `undefined` where it could not answer. */
+async function __p__McpSourcedFile(
+  sourcing: __p__McpSourcing,
+  skill: __N__McpSourcedSkill,
+  path: string,
+): Promise<{ readonly bytes: Uint8Array; readonly content: Record<string, unknown> } | null | undefined> {
+  const read = await sourcing.read(skill.name, path);
+  if (read === undefined || read === null) return read;
+  const uri = `skill://${skill.name}/${path}`;
+  if ("text" in read) {
+    const written = path === "SKILL.md" ? `${__p__McpSkillFrontmatter(skill.name, skill.description)}${read.text}` : read.text;
+    return { bytes: new TextEncoder().encode(written), content: { mimeType: "text/markdown", text: written, uri } };
+  }
+  return { bytes: read.bytes, content: { blob: __p__McpBase64(read.bytes), mimeType: read.contentType, uri } };
+}
+
+/** The entry of the sourced `skill`: each of its files read, with its digest and size; `null` where the source holds one of them no more, `undefined` where it could not answer. */
+async function __p__McpSourcedEntry(
+  sourcing: __p__McpSourcing,
+  skill: __N__McpSourcedSkill,
+): Promise<Record<string, unknown> | null | undefined> {
+  const files: Array<Record<string, unknown>> = [];
+  for (const path of ["SKILL.md", ...skill.files]) {
+    const read = await __p__McpSourcedFile(sourcing, skill, path);
+    if (read === undefined || read === null) return read;
+    files.push({ digest: __p__McpDigest(read.bytes), size: read.bytes.length, uri: `skill://${skill.name}/${path}` });
+  }
+  return {
+    frontmatter: { description: skill.description, name: skill.name },
+    resources: files,
+    uri: `skill://${skill.name}/SKILL.md`,
+  };
+}
+
+/** The entries of every sourced skill the caller may use, in name order. */
+async function __p__McpSourcedEntries(
+  endpoint: __N__McpEndpoint,
+  sourcing: __p__McpSourcing,
+): Promise<{ readonly entries: ReadonlyArray<Record<string, unknown>> } | { readonly error: unknown }> {
+  const skills = await __p__McpSourcedSkills(endpoint, sourcing);
+  if (skills === undefined) return { error: __p__McpSkillsUnreadError };
+  const entries: Array<Record<string, unknown>> = [];
+  for (const skill of skills) {
+    const entry = await __p__McpSourcedEntry(sourcing, skill);
+    if (entry === undefined) return { error: __p__McpSkillsUnreadError };
+    if (entry !== null) entries.push(entry);
+  }
+  return { entries };
+}
+
+/** `mcp_list_skills` and `mcp_read_skill`. */
+function __p__McpSkillTools(): ReadonlyArray<Record<string, unknown>> {
+  return [
+    {
+      annotations: { readOnlyHint: true },
+      description: @@LIST_SKILLS_DESCRIPTION@@,
+      inputSchema: { additionalProperties: false, properties: {}, required: [], type: "object" },
+      name: "mcp_list_skills",
+      title: "Mcp List Skills",
+    },
+    {
+      annotations: { readOnlyHint: true },
+      description: @@READ_SKILL_DESCRIPTION@@,
+      inputSchema: {
+        additionalProperties: false,
+        properties: { name: { type: "string" }, path: { default: "SKILL.md", type: "string" } },
+        required: ["name"],
+        type: "object",
+      },
+      name: "mcp_read_skill",
+      title: "Mcp Read Skill",
+    },
+  ];
+}
+
+/** Every skill `skills/list` answers the caller, with its description and the paths of its files, in that order: the skill of the groups, the services' and the sourced ones; `undefined` where the source could not answer. */
+async function __p__McpSkillsHeld(
+  endpoint: __N__McpEndpoint,
+  sourcing: __p__McpSourcing,
+): Promise<ReadonlyArray<{ readonly description: string; readonly name: string; readonly paths: ReadonlyArray<string> }> | undefined> {
+  const held: Array<{ readonly description: string; readonly name: string; readonly paths: ReadonlyArray<string> }> = [];
+  if (__p__McpToolsListed(endpoint)) held.push({ description: @@GROUP_SKILL_DESCRIPTION@@, name: "mcp-tool-groups", paths: ["SKILL.md"] });
+  for (const part of endpoint.parts) {
+    for (const text of part.skills) {
+      const entry = __p__McpObject(__p__McpRead(text));
+      const frontmatter = __p__McpObject(entry?.["frontmatter"]);
+      const name = typeof frontmatter?.["name"] === "string" ? frontmatter["name"] : "";
+      const description = typeof frontmatter?.["description"] === "string" ? frontmatter["description"] : "";
+      const root = `skill://${name}/`;
+      const files = entry?.["resources"];
+      const paths = (Array.isArray(files) ? files : []).flatMap((file) => {
+        const uri = __p__McpObject(file)?.["uri"];
+        return typeof uri === "string" && uri.startsWith(root) ? [uri.slice(root.length)] : [];
+      });
+      held.push({ description, name, paths });
+    }
+  }
+  const sourced = await __p__McpSourcedSkills(endpoint, sourcing);
+  if (sourced === undefined) return undefined;
+  for (const skill of sourced) held.push({ description: skill.description, name: skill.name, paths: ["SKILL.md", ...skill.files] });
+  return held;
+}
+
+/** A tool result of `mcp_list_skills`: its structured value, and the same as text. */
+function __p__McpSkillResult(structured: unknown): __N__McpAnswer {
+  return {
+    result: {
+      content: [{ text: __p__McpText(structured), type: "text" }],
+      isError: false,
+      resultType: "complete",
+      structuredContent: structured,
+    },
+  };
+}
+
+/** The tool result of `mcp_read_skill` refused for the argument `field`. */
+function __p__McpSkillRefused(field: string, detail: string): __N__McpAnswer {
+  const fault = __p__McpFailedValidation("mcp_read_skill", [{ detail, field }]);
+  return { result: { content: [{ text: __p__McpText({ fault, isServiceFault: true }), type: "text" }], isError: true, resultType: "complete" } };
+}
+
+/** The tool result of `mcp_read_skill` from the `resources/read` answer of the file: one text block of the text as it is, or one resource block of the bytes. */
+function __p__McpSkillRead(read: __N__McpAnswer): __N__McpAnswer {
+  if ("error" in read) return read;
+  const contents = __p__McpObject(read.result)?.["contents"];
+  const content = __p__McpObject(Array.isArray(contents) ? contents[0] : undefined) ?? {};
+  const text = content["text"];
+  const block = typeof text === "string" ? { text, type: "text" } : { resource: content, type: "resource" };
+  return { result: { content: [block], isError: false, resultType: "complete" } };
+}
+
+/** What `resources/read` answers for `uri` where it names a sourced skill; `undefined` for a skill the endpoint answers itself, and for any other URI. */
+async function __p__McpSourcedRead(
+  uri: unknown,
+  endpoint: __N__McpEndpoint,
+  sourcing: __p__McpSourcing,
+): Promise<__N__McpAnswer | undefined> {
+  if (typeof uri !== "string" || !uri.startsWith("skill://")) return undefined;
+  const rest = uri.slice("skill://".length);
+  const slash = rest.indexOf("/");
+  if (slash < 0) return undefined;
+  const name = rest.slice(0, slash);
+  const path = rest.slice(slash + 1);
+  if (__p__McpHeldSkillNames(endpoint).includes(name)) return undefined;
+  const missing: __N__McpAnswer = { error: { code: -32602, message: "Skill file not found" } };
+  const skills = await __p__McpSourcedSkills(endpoint, sourcing);
+  if (skills === undefined) return __p__McpSkillsUnread;
+  const skill = skills.find((candidate) => candidate.name === name && (path === "SKILL.md" || candidate.files.includes(path)));
+  if (skill === undefined) return missing;
+  const read = await __p__McpSourcedFile(sourcing, skill, path);
+  if (read === undefined) return __p__McpSkillsUnread;
+  if (read === null) return missing;
+  return { result: { cacheScope: "private", contents: [read.content], resultType: "complete", ttlMs: 0 } };
+}
+
+/** What the source answers: `mcp_list_skills`, `mcp_read_skill`, and `skills/get` and `resources/read` of a sourced skill@@SOURCE_TOOLS_DOC@@. `undefined` for any other request. */
+async function __p__McpSourceAnswer(
+  method: string,
+  params: Record<string, unknown> | undefined,
+  endpoint: __N__McpEndpoint,
+  sourcing: __p__McpSourcing,
+  route: (part: number, method: string, params: unknown) => Promise<__N__McpAnswer | undefined>,@@SOURCE_GROUPS_PARAMETER@@
+): Promise<__N__McpAnswer | undefined> {
+@@SOURCE_TOOLS_LIST@@  if (method !== "tools/list" && __p__McpNamed(params, method) === undefined) return undefined;
+  if (method === "tools/call" && params?.["name"] === "mcp_list_skills") {
+    const held = await __p__McpSkillsHeld(endpoint, sourcing);
+    if (held === undefined) return __p__McpSkillsUnread;
+    return __p__McpSkillResult({ skills: held.map((skill) => ({ description: skill.description, name: skill.name })) });
+  }
+  if (method === "tools/call" && params?.["name"] === "mcp_read_skill") {
+    const held = await __p__McpSkillsHeld(endpoint, sourcing);
+    if (held === undefined) return __p__McpSkillsUnread;
+    const given = __p__McpObject(params?.["arguments"]) ?? {};
+    const skill = held.find((candidate) => candidate.name === given["name"]);
+    if (skill === undefined) return __p__McpSkillRefused("name", "not the name of a skill of this server");
+    const path = "path" in given ? given["path"] : "SKILL.md";
+    if (typeof path !== "string" || !skill.paths.includes(path)) return __p__McpSkillRefused("path", "not a file of the skill");
+    const read = { uri: `skill://${skill.name}/${path}` };
+@@SOURCE_GROUP_READ@@    const sourced = await __p__McpSourcedRead(read.uri, endpoint, sourcing);
+    if (sourced !== undefined) return __p__McpSkillRead(sourced);
+    for (let part = 0; part < endpoint.parts.length; part += 1) {
+      const answer = await route(part, "resources/read", read);
+      if (answer !== undefined) return __p__McpSkillRead(answer);
+    }
+    return { error: { code: -32602, message: "Skill file not found" } };
+  }
+  if (method === "skills/get") {
+    const named = (name: string): boolean => params?.["name"] === name || params?.["uri"] === `skill://${name}/SKILL.md`;
+    if (__p__McpHeldSkillNames(endpoint).some(named)) return undefined;
+    const skills = await __p__McpSourcedSkills(endpoint, sourcing);
+    if (skills === undefined) return __p__McpSkillsUnread;
+    const skill = skills.find((candidate) => named(candidate.name));
+    if (skill === undefined) return undefined;
+    const entry = await __p__McpSourcedEntry(sourcing, skill);
+    if (entry === undefined) return __p__McpSkillsUnread;
+    if (entry === null) return undefined;
+    return { result: { cacheScope: "private", resultType: "complete", skill: entry, ttlMs: 0 } };
+  }
+  if (method === "resources/read") return __p__McpSourcedRead(params?.["uri"], endpoint, sourcing);
+  return undefined;
+}"#;
+
+/// What a server whose service declares groups and `mcp(skill_source)` adds: its `tools/list` with
+/// the two tools of the skills after the groups'.
+const SOURCE_GROUPED_FUNCTIONS: &str = r#"/** `listed`, a `tools/list`, with the two tools of the skills after the tools of the groups and ahead of the services'. */
+function __p__McpWithSkillTools(listed: __N__McpAnswer): __N__McpAnswer {
+  if ("error" in listed) return listed;
+  const result = __p__McpObject(listed.result);
+  const tools = result?.["tools"];
+  if (result === undefined || !Array.isArray(tools)) return listed;
+  const grouped = ["mcp_list_groups", "mcp_enable_group", "mcp_disable_group"];
+  let at = 0;
+  while (at < tools.length && grouped.includes(String(__p__McpObject(tools[at])?.["name"]))) at += 1;
+  return { result: { ...result, tools: [...tools.slice(0, at), ...__p__McpSkillTools(), ...tools.slice(at)] } };
+}"#;
+
+/// What a server whose service declares `mcp(skill_source)` answers ahead of the groups and the
+/// services.
+const SOURCE_ANSWER: &str = r#"  const sourced = await __p__McpSourceAnswer(method, params, endpoint, sourcing, route@@SOURCE_GROUPS_ARGUMENT@@);
+  if (sourced !== undefined) {
+    if ("error" in sourced) return __p__McpReplied(200, { id, error: sourced.error });
+    const result = __p__McpObject(sourced.result);
+    return replied(200, { id, result: result === undefined ? sourced.result : { ...result, _meta: info } });
+  }
+"#;
+
+/// The skills of the source at the end of a `skills/list`, which are the caller's.
+const SKILLS_SOURCED: &str = r#"      const sourcedEntries = await __p__McpSourcedEntries(endpoint, sourcing);
+      if ("error" in sourcedEntries) return __p__McpReplied(200, { id, error: sourcedEntries.error });
+      skills.push(...sourcedEntries.entries);
+      perCaller = true;
+"#;
+
+/// The capabilities a server whose service declares `mcp(skill_source)` always offers.
+const CAPABILITIES_SOURCED: &str = r#"  if (merged["resources"] === undefined) merged["resources"] = {};
+  const sourcedExtensions = __p__McpObject(merged["extensions"]) ?? {};
+  if (sourcedExtensions["io.modelcontextprotocol/skills"] === undefined) sourcedExtensions["io.modelcontextprotocol/skills"] = {};
+  merged["extensions"] = sourcedExtensions;
+"#;
+
+/// The `tools/list` of a server with no group whose service declares `mcp(skill_source)`: the two
+/// tools of the skills ahead of the services'.
+const TOOLS_LIST_SOURCED: &str = r#"    case "tools/list":
+      return replied(200, {
+        id,
+        result: {
+          _meta: info,
+          cacheScope: scopes === undefined ? "public" : "private",
+          resultType: "complete",
+          tools: [
+            ...__p__McpSkillTools(),
+            ...endpoint.parts.flatMap((part) =>
+              part.tools.filter((tool) => __p__McpToolHeld(part, tool, scopes)).map((tool) => new __N__McpRaw(tool)),
+            ),
+          ],
+          ttlMs: 300000,
+        },
+      });
+"#;
+
+/// The check of an endpoint of a server whose service does not declare `mcp(skill_source)`: it
+/// refuses a part whose service does.
+const ENDPOINT_SOURCE_NONE: &str = r#"  const sourced = held.flatMap((part) => part.names).find((name) => name.startsWith("skill-source:"));
+  if (sourced !== undefined) throw new Error(`this endpoint serves no skill source, and the service ${sourced.slice(13)} declares one`);
+"#;
 
 const ENDPOINT_GROUPS_NONE: &str = r"  const declared = held.flatMap((part) => part.groups ?? [])[0];
   if (declared !== undefined) throw new Error(`this endpoint serves no groups, and a service declares the group \`${declared[0]}\``);
@@ -1833,6 +2241,12 @@ const SERVE_CONTEXT: &str = r#"    const context = (): Ctx => {
     const grouping = __p__McpGrouping(host.groups, context);
 "#;
 
+/// The line of `SERVE_CONTEXT` that binds the groups, left out where the service declares none.
+const SERVE_GROUPING: &str = "    const grouping = __p__McpGrouping(host.groups, context);\n";
+
+/// The line that binds the skill source to the context of the request.
+const SERVE_SOURCING: &str = "    const sourcing = __p__McpSourcing(host.skills, context);\n";
+
 const SERVE_ROUTE_PLAIN: &str = r#"      async (part, method, params) => {
         if (entered.ctx === undefined) {
           entered.leave = host.inFlight.enter(message["id"], call);
@@ -1850,7 +2264,7 @@ const GROUPED_FACTORIES: &str = "/**
  * handler's context from the request in flight, `writer` takes what the request writes beyond its
  * answer, and `inFlight` lists the requests that `notifications/cancelled` can reach. `groups`
  * keeps the groups that are on for each caller. `changes` is the application's source of changes:
- * where it is handed in, `subscriptions/listen` is answered.
+ * where it is handed in, `subscriptions/listen` is answered.@@FACTORY_SKILLS_DOC@@
  */
 export function create__N__McpDispatcher<Ctx>(
   impl: __DRIVEN__,
@@ -1860,19 +2274,19 @@ export function create__N__McpDispatcher<Ctx>(
   ctx: (call: __N__McpCall) => Ctx,
   writer: __N__McpWriter,
   inFlight: __N__McpInFlight,
-  groups: __N__McpGroupState<Ctx>,
+  groups: __N__McpGroupState<Ctx>,@@FACTORY_SKILLS@@
   changes?: __N__McpChanges,
 ) => Promise<string | undefined> {
   const route = create__N__McpRoute(impl, onFault);
   const endpoint: __N__McpEndpoint = { parts: [__p__McpPart] };
-  return (text, ctx, writer, inFlight, groups, changes) =>
+  return (text, ctx, writer, inFlight, groups@@FACTORY_SKILLS_NAME@@, changes) =>
     __p__McpServe(
       text,
       __p__McpServerName,
       __p__McpInstructions,
       endpoint,
       ctx,
-      changes === undefined ? { writer, inFlight, groups } : { writer, inFlight, groups, changes },
+      changes === undefined ? { writer, inFlight, groups@@FACTORY_SKILLS_NAME@@ } : { writer, inFlight, groups@@FACTORY_SKILLS_NAME@@, changes },
       (built, part, method, params) =>
         part === 0 ? route(built, method, params) : Promise.resolve(undefined),
     );
@@ -1883,7 +2297,7 @@ export function create__N__McpHttpDispatcher<Ctx>(
   impl: __DRIVEN__,
   settings: __N__McpHttpSettings,
   admit: (request: __N__McpHttpRequest, call: __N__McpCall) => Promise<__N__McpAdmitted<Ctx>>,
-  groups: __N__McpGroupState<Ctx>,
+  groups: __N__McpGroupState<Ctx>,@@FACTORY_SKILLS@@
   changes?: __N__McpChanges,
   onFault?: (fault: __N__Fault) => void,
 ): (request: __N__McpHttpRequest, stream: __N__McpHttpStream) => Promise<__N__McpHttpResponse | undefined> {
@@ -1899,7 +2313,7 @@ export function create__N__McpHttpDispatcher<Ctx>(
       endpoint,
       admit,
       (ctx, part, method, params) => (part === 0 ? route(ctx, method, params) : Promise.resolve(undefined)),
-      groups,
+      groups,@@FACTORY_SKILLS_PASS@@
       changes,
     );
 }";
@@ -1969,7 +2383,7 @@ const SKILLS_PARTS: &str = r#"      const built = endpoint.parts.some((part) => 
         if (result["perCaller"] === true) perCaller = true;
         if (Array.isArray(result["skills"])) skills.push(...result["skills"]);
       }
-      return replied(200, {
+@@SKILLS_SOURCED@@      return replied(200, {
         id,
         result: {
           _meta: info,
@@ -1983,6 +2397,9 @@ const SKILLS_PARTS: &str = r#"      const built = endpoint.parts.some((part) => 
 
 const HANDLE_PARAMETERS_PLAIN: &str = "  listening?: (id: unknown, params: Record<string, unknown> | undefined, info: Record<string, unknown>) => Promise<__N__McpHandled>,
   scopes?: ReadonlyArray<string> | undefined,";
+
+const HANDLE_PARAMETERS_CONTEXTED: &str = "  listening: ((id: unknown, params: Record<string, unknown> | undefined, info: Record<string, unknown>) => Promise<__N__McpHandled>) | undefined,
+  scopes: ReadonlyArray<string> | undefined,";
 
 const HANDLE_PARAMETERS_GROUPED: &str = "  listening: ((id: unknown, params: Record<string, unknown> | undefined, info: Record<string, unknown>) => Promise<__N__McpHandled>) | undefined,
   scopes: ReadonlyArray<string> | undefined,
@@ -2569,9 +2986,10 @@ pub fn filled(template: &str, named: &str, prefix: &str) -> String {
 pub fn emit(declared: &ServiceDef) -> Vec<String> {
     let service = &declared.enveloped();
     let grouped = !service.groups.is_empty();
+    let sourced = service.skill_source;
     let named = service.ident.to_string();
     let prefix = RenameRule::CamelCase.apply_to_variant(&named);
-    let fill = |template: &str| filled(&shaped(template, grouped), &named, &prefix);
+    let fill = |template: &str| filled(&shaped(template, grouped, sourced), &named, &prefix);
     let mut published = vec![constants(&named, &prefix), fill(TYPES)];
     published.extend([
         part(service, &named, &prefix),
@@ -2583,6 +3001,7 @@ pub fn emit(declared: &ServiceDef) -> Vec<String> {
         fill(WRITER),
         fill(HANDLING),
         group_text(grouped, &named, &prefix),
+        source_text(grouped, sourced, &named, &prefix),
         fill(ENDPOINT),
         fill(SERVE),
         interview_text(service, &named, &prefix),
@@ -2591,7 +3010,7 @@ pub fn emit(declared: &ServiceDef) -> Vec<String> {
         fill(HTTP_TYPES),
         scopes(service, &prefix),
         fill(SERVE_HTTP),
-        factories(service, grouped, &named, &prefix),
+        factories(service, grouped, sourced, &named, &prefix),
     ]);
     published.retain(|text| !text.is_empty());
     published
@@ -2599,8 +3018,88 @@ pub fn emit(declared: &ServiceDef) -> Vec<String> {
 
 /// `template` with each place a service that declares groups writes more than one that declares
 /// none filled in for the one it is.
-fn shaped(template: &str, grouped: bool) -> String {
+fn shaped(template: &str, grouped: bool, sourced: bool) -> String {
+    sourced_shaped(
+        &grouped_shaped(template, grouped, sourced),
+        grouped,
+        sourced,
+    )
+}
+
+/// `template` with each place a service that declares `mcp(skill_source)` writes more filled in for
+/// the one it is, and nothing for one that declares none.
+fn sourced_shaped(template: &str, grouped: bool, sourced: bool) -> String {
+    let held = |text: &str| {
+        if sourced {
+            text.to_owned()
+        } else {
+            String::new()
+        }
+    };
+    let tools_list = match (grouped, sourced) {
+        (true, _) => "",
+        (false, false) => TOOLS_LIST_FILTERED,
+        (false, true) => TOOLS_LIST_SOURCED,
+    };
+    let source_groups = if grouped { ", scopes, groups" } else { "" };
+    template
+        .replace(
+            "@@HOST_SKILLS@@",
+            &held("\n  /** Lists and serves the skills kept outside the program. */\n  readonly skills: __N__McpSkillSource<Ctx>;"),
+        )
+        .replace(
+            "@@SERVE_SOURCE_TAIL@@",
+            &held("\n      sourcing,"),
+        )
+        .replace(
+            "@@HTTP_SKILLS@@",
+            &held("  skills: __N__McpSkillSource<Ctx>,\n"),
+        )
+        .replace(
+            "@@HTTP_SOURCING@@",
+            &held("  const sourcing = __p__McpSourcing(skills, () => ctx);\n"),
+        )
+        .replace("@@HTTP_SOURCE_TAIL@@", &held("\n    sourcing,"))
+        .replace(
+            "@@SOURCE_ANSWER@@",
+            &held(&SOURCE_ANSWER.replace("@@SOURCE_GROUPS_ARGUMENT@@", source_groups)),
+        )
+        .replace("@@TOOLS_LIST@@", tools_list)
+        .replace("@@SKILLS_SOURCED@@", &held(SKILLS_SOURCED))
+        .replace("@@CAPABILITIES_SOURCED@@", &held(CAPABILITIES_SOURCED))
+        .replace(
+            "@@ENDPOINT_SOURCE@@",
+            if sourced { "" } else { ENDPOINT_SOURCE_NONE },
+        )
+}
+
+/// `template` with each place a service that declares groups writes more than one that declares
+/// none filled in for the one it is. A service that declares `mcp(skill_source)` builds its context
+/// the way a grouped one does.
+fn grouped_shaped(template: &str, grouped: bool, sourced: bool) -> String {
     let pick = |plain: &str, taught: &str| (if grouped { taught } else { plain }).to_owned();
+    let contexted =
+        |plain: &str, held: &str| (if grouped || sourced { held } else { plain }).to_owned();
+    let serve_context = match (grouped, sourced) {
+        (false, false) => String::new(),
+        (true, false) => SERVE_CONTEXT.to_owned(),
+        (false, true) => format!(
+            "{}{SERVE_SOURCING}",
+            SERVE_CONTEXT.replace(SERVE_GROUPING, "")
+        ),
+        (true, true) => format!("{SERVE_CONTEXT}{SERVE_SOURCING}"),
+    };
+    let serve_tail = match (grouped, sourced) {
+        (true, _) => "\n      undefined,\n      grouping,",
+        (false, true) => "\n      undefined,",
+        (false, false) => "",
+    };
+    let handle_parameters = match (grouped, sourced) {
+        (false, false) => HANDLE_PARAMETERS_PLAIN.to_owned(),
+        (true, false) => HANDLE_PARAMETERS_GROUPED.to_owned(),
+        (false, true) => format!("{HANDLE_PARAMETERS_CONTEXTED}\n  sourcing: __p__McpSourcing,"),
+        (true, true) => format!("{HANDLE_PARAMETERS_GROUPED}\n  sourcing: __p__McpSourcing,"),
+    };
     let tools_held = format!(
         "{TOOL_HELD}{}",
         if grouped {
@@ -2611,19 +3110,16 @@ fn shaped(template: &str, grouped: bool) -> String {
     );
     template
         .replace("@@TOOLS_HELD@@", &tools_held)
-        .replace("@@HOST_PARAMETER@@", &pick("", "<Ctx>"))
-        .replace("@@HOST_ARGUMENT@@", &pick("", "<Ctx>"))
+        .replace("@@HOST_PARAMETER@@", &contexted("", "<Ctx>"))
+        .replace("@@HOST_ARGUMENT@@", &contexted("", "<Ctx>"))
         .replace("@@HOST_GROUPS@@", &pick("", GROUP_HOST))
-        .replace("@@SERVE_CONTEXT@@", &pick("", SERVE_CONTEXT))
+        .replace("@@SERVE_CONTEXT@@", &serve_context)
         .replace("@@SERVE_NOTICE@@", &pick("", SERVE_NOTICE))
         .replace(
             "@@SERVE_ROUTE@@",
-            &pick(SERVE_ROUTE_PLAIN, SERVE_ROUTE_GROUPED),
+            &contexted(SERVE_ROUTE_PLAIN, SERVE_ROUTE_GROUPED),
         )
-        .replace(
-            "@@SERVE_TAIL@@",
-            &pick("", "\n      undefined,\n      grouping,"),
-        )
+        .replace("@@SERVE_TAIL@@", serve_tail)
         .replace(
             "@@HTTP_GROUPS@@",
             &pick("", "  groups: __N__McpGroupState<Ctx>,\n"),
@@ -2636,13 +3132,9 @@ fn shaped(template: &str, grouped: bool) -> String {
             ),
         )
         .replace("@@HTTP_TAIL@@", &pick("", "\n    grouping,"))
-        .replace(
-            "@@HANDLE_PARAMETERS@@",
-            &pick(HANDLE_PARAMETERS_PLAIN, HANDLE_PARAMETERS_GROUPED),
-        )
+        .replace("@@HANDLE_PARAMETERS@@", &handle_parameters)
         .replace("@@SEEN@@", &pick("", GROUP_SEEN))
         .replace("@@GROUP_ANSWER@@", &pick("", GROUP_ANSWER))
-        .replace("@@TOOLS_LIST@@", &pick(TOOLS_LIST_FILTERED, ""))
         .replace(
             "@@SKILLS_LIST@@",
             &pick(SKILLS_LIST_PLAIN, SKILLS_LIST_TAUGHT),
@@ -2684,6 +3176,43 @@ fn group_text(grouped: bool, named: &str, prefix: &str) -> String {
     )
 }
 
+/// The types and functions of the skill source, for a service that declares `mcp(skill_source)`.
+fn source_text(grouped: bool, sourced: bool, named: &str, prefix: &str) -> String {
+    if !sourced {
+        return String::new();
+    }
+    let held = |text: &'static str| if grouped { text } else { "" };
+    let functions = SOURCE_FUNCTIONS
+        .replace(
+            "@@LIST_SKILLS_DESCRIPTION@@",
+            &ts_quoted(LIST_SKILLS_DESCRIPTION),
+        )
+        .replace("@@READ_SKILL_DESCRIPTION@@", &ts_quoted(READ_SKILL_DESCRIPTION))
+        .replace("@@GROUP_SKILL_DESCRIPTION@@", &ts_quoted(SKILL_DESCRIPTION))
+        .replace(
+            "@@SOURCE_TOOLS_DOC@@",
+            held(", and the `tools/list` of a server with groups"),
+        )
+        .replace(
+            "@@SOURCE_GROUPS_PARAMETER@@",
+            held("\n  scopes: ReadonlyArray<string> | undefined,\n  groups: __p__McpGroups,"),
+        )
+        .replace(
+            "@@SOURCE_TOOLS_LIST@@",
+            held("  if (method === \"tools/list\") return __p__McpWithSkillTools(await __p__McpGroupList(endpoint, scopes, groups));\n"),
+        )
+        .replace(
+            "@@SOURCE_GROUP_READ@@",
+            held("    const group = __p__McpGroupSkill(\"resources/read\", read, endpoint, scopes);\n    if (group !== undefined) return __p__McpSkillRead(group);\n"),
+        );
+    let grouping = if grouped {
+        format!("\n\n{SOURCE_GROUPED_FUNCTIONS}")
+    } else {
+        String::new()
+    };
+    filled(&format!("{functions}{grouping}"), named, prefix)
+}
+
 fn constants(named: &str, prefix: &str) -> String {
     format!(
         "/** The name `server/discover` answers: the trait's own name. */\n\
@@ -2723,11 +3252,15 @@ fn part(service: &ServiceDef, named: &str, prefix: &str) -> String {
         .iter()
         .flat_map(|folder| folder.skills.iter())
         .map(|skill| format!("skill:{}", skill.name));
+    let source = service
+        .skill_source
+        .then(|| format!("skill-source:{}", service.ident));
     let literal = service
         .operations
         .iter()
         .filter_map(endpoint_name)
         .chain(folder_names)
+        .chain(source)
         .map(|name| ts_quoted(&name))
         .collect::<Vec<_>>()
         .join(", ");
@@ -3590,13 +4123,33 @@ fn route(service: &ServiceDef, named: &str, prefix: &str) -> String {
         .replace("__p__", prefix)
 }
 
-fn factories(service: &ServiceDef, grouped: bool, named: &str, prefix: &str) -> String {
+fn factories(
+    service: &ServiceDef,
+    grouped: bool,
+    sourced: bool,
+    named: &str,
+    prefix: &str,
+) -> String {
     let driven = enveloped_impl(service);
+    let pick = |plain: &'static str, held: &'static str| if sourced { held } else { plain };
     (if grouped {
         GROUPED_FACTORIES
     } else {
         FACTORIES
     })
+    .replace(
+        "@@FACTORY_SKILLS_DOC@@",
+        pick(
+            "",
+            "\n * `skills` lists and serves the skills kept outside the program.",
+        ),
+    )
+    .replace(
+        "@@FACTORY_SKILLS@@",
+        pick("", "\n  skills: __N__McpSkillSource<Ctx>,"),
+    )
+    .replace("@@FACTORY_SKILLS_NAME@@", pick("", ", skills"))
+    .replace("@@FACTORY_SKILLS_PASS@@", pick("", "\n      skills,"))
     .replace("__DRIVEN__", &driven)
     .replace("__N__", named)
     .replace("__p__", prefix)

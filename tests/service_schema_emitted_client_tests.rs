@@ -2145,6 +2145,27 @@ mod mcp_lesson_dispatcher;
 #[cfg(test)]
 use mcp_lesson_service::{LessonService, LessonServiceSchema, lesson_service_schema};
 
+/// `TorqueService` and `BayService`, whose skills the application serves while the server runs,
+/// the source every server is handed, and the Rust answers each server is held to.
+#[cfg(test)]
+#[macro_use]
+#[path = "service_schema_emitted_client_tests/mcp_source_rows.rs"]
+mod mcp_source_rows;
+
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/mcp_torque_dispatcher.rs"]
+mod mcp_torque_dispatcher;
+
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/mcp_bay_dispatcher.rs"]
+mod mcp_bay_dispatcher;
+
+#[cfg(test)]
+use mcp_source_rows::{
+    BayService, BayServiceSchema, TorqueService, TorqueServiceSchema, bay_service_schema,
+    torque_service_schema,
+};
+
 /// The requests `subscriptions/listen` is held to on every server, and the Rust dispatcher's
 /// answers to them.
 #[cfg(test)]
@@ -2255,6 +2276,11 @@ mod run_node_mcp_resources;
 #[path = "service_schema_emitted_client_tests/run_node_mcp_skills.rs"]
 mod run_node_mcp_skills;
 
+/// The emitted TypeScript `mcp` servers handed a skill source, against the Rust dispatchers.
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/run_node_mcp_skill_source.rs"]
+mod run_node_mcp_skill_source;
+
 /// The emitted TypeScript `mcp` server run beside the Rust dispatcher over resources, a template,
 /// a listing and a completion that declare scopes.
 #[cfg(test)]
@@ -2279,6 +2305,11 @@ mod run_dart_mcp_resources;
 #[cfg(feature = "dart")]
 #[path = "service_schema_emitted_client_tests/run_dart_mcp_skills.rs"]
 mod run_dart_mcp_skills;
+
+/// The emitted Dart `mcp` servers handed a skill source, against the Rust dispatchers.
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/run_dart_mcp_skill_source.rs"]
+mod run_dart_mcp_skill_source;
 
 /// The emitted Dart `mcp` server run beside the Rust dispatcher over resources, a template, a
 /// listing and a completion that declare scopes.
@@ -2305,6 +2336,11 @@ mod run_kotlin_mcp_resources;
 #[cfg(feature = "kotlin")]
 #[path = "service_schema_emitted_client_tests/run_kotlin_mcp_skills.rs"]
 mod run_kotlin_mcp_skills;
+
+/// The emitted Kotlin `mcp` servers handed a skill source, against the Rust dispatchers.
+#[cfg(test)]
+#[path = "service_schema_emitted_client_tests/run_kotlin_mcp_skill_source.rs"]
+mod run_kotlin_mcp_skill_source;
 
 /// `WriterService`, whose handler reports progress, and the rows the emitted TypeScript, Dart and
 /// Kotlin servers are measured against.

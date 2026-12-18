@@ -4,7 +4,7 @@
 use crate::tests::Archive;
 use crate::{
     BillingServiceSchema, DocumentServiceSchema, approval_mcp, billing_mcp, counsel_mcp,
-    document_mcp, export_mcp, job_mcp, lookup_mcp,
+    document_mcp, export_mcp, handbook_mcp, job_mcp, lookup_mcp, shelf_mcp,
 };
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -129,7 +129,9 @@ writes_to!(
     export_mcp,
     approval_mcp,
     counsel_mcp,
-    job_mcp
+    job_mcp,
+    handbook_mcp,
+    shelf_mcp
 );
 
 /// One call the dispatcher made on an HTTP stream.
@@ -221,7 +223,9 @@ streams_to!(
     export_mcp,
     approval_mcp,
     counsel_mcp,
-    job_mcp
+    job_mcp,
+    handbook_mcp,
+    shelf_mcp
 );
 
 struct Fed<Change> {

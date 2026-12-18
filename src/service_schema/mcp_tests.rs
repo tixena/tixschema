@@ -1467,6 +1467,68 @@ fn groups_on_a_service_that_does_not_ask_for_mcp_are_refused_on_the_groups_key()
 }
 
 #[test]
+fn skill_source_is_read_bare_beside_the_skills_and_the_groups_in_any_order() {
+    for arguments in [
+        r#"transports = ["mcp"], mcp(skill_source)"#,
+        r#"transports = ["mcp"], mcp(skill_source, skills = "tests/mcp_skills", groups(lookups))"#,
+        r#"transports = ["mcp"], mcp(groups(lookups), skill_source, skills = "tests/mcp_skills")"#,
+        r#"transports = ["mcp"], mcp(skills = "tests/mcp_skills", groups(lookups), skill_source)"#,
+    ] {
+        let wanted =
+            super::transport::parse_arguments(syn::parse_str::<TokenStream>(arguments).unwrap())
+                .unwrap();
+        let mut read = service(DOCUMENTED);
+        assert!(
+            super::read_skill_source(&mut read, &wanted).is_none(),
+            "{arguments}"
+        );
+        assert!(read.skill_source, "{arguments}");
+    }
+    let unwritten = super::transport::parse_arguments(
+        syn::parse_str::<TokenStream>(r#"transports = ["mcp"], mcp(groups(lookups))"#).unwrap(),
+    )
+    .unwrap();
+    let mut plain = service(DOCUMENTED);
+    assert!(super::read_skill_source(&mut plain, &unwritten).is_none());
+    assert!(!plain.skill_source);
+}
+
+#[test]
+fn skill_source_written_with_a_value_a_list_or_twice_is_refused_naming_it() {
+    for arguments in [
+        r#"transports = ["mcp"], mcp(skill_source = true)"#,
+        r#"transports = ["mcp"], mcp(skill_source(shelf))"#,
+        r#"transports = ["mcp"], mcp(skill_source, skill_source)"#,
+    ] {
+        let refused =
+            super::transport::parse_arguments(syn::parse_str::<TokenStream>(arguments).unwrap())
+                .unwrap_err()
+                .to_string();
+        assert_eq!(
+            refused,
+            "service_schema: `skill_source` in `mcp(...)` is written bare, once\n       \
+             write `mcp(skill_source)`: the application lists and serves the skills",
+            "{arguments}"
+        );
+    }
+}
+
+#[test]
+fn skill_source_on_a_service_that_does_not_ask_for_mcp_is_refused_on_the_key() {
+    let mut read = service(DOCUMENTED);
+    let wanted = super::transport::parse_arguments(
+        syn::parse_str::<TokenStream>(r#"transports = ["ws_rpc"], mcp(skill_source)"#).unwrap(),
+    )
+    .unwrap();
+    let refused = super::read_skill_source(&mut read, &wanted).unwrap();
+    assert_eq!(
+        refused.span().source_text().as_deref(),
+        Some("skill_source")
+    );
+    assert!(refused.to_string().contains("remove `mcp(skill_source)`"));
+}
+
+#[test]
 fn a_group_written_twice_or_with_a_list_is_refused() {
     for directive in [
         r#"mcp(group = "lookups", group = "exports")"#,
@@ -1654,6 +1716,42 @@ fn a_tool_named_after_a_tool_of_the_groups_is_refused() {
         written[0].contains("is the tool `mcp_list_groups`"),
         "{written:?}"
     );
+}
+
+#[test]
+fn a_tool_named_after_a_tool_of_the_skills_is_refused_and_a_prompt_is_not() {
+    for name in ["mcp_list_skills", "mcp_read_skill"] {
+        let reported = mcp_refusals_of(&format!(
+            r#"pub trait DocumentService<Ctx> {{
+                /// Answers the version.
+                #[service_schema_op(mcp(name = "{name}"))]
+                async fn listing(&self, ctx: &Ctx, req: GetVersionRequest)
+                    -> Result<VersionResponse, VersionError>;
+            }}"#
+        ));
+        assert_eq!(
+            reported,
+            [format!(
+                "service_schema: operation `listing` is the tool `{name}`, and this service asks \
+                 for `mcp`\n       \
+                 `mcp_list_skills` and `mcp_read_skill` are the tools of the skills of a server \
+                 whose service declares `mcp(skill_source)`; write `mcp(name = \"...\")` with \
+                 another name"
+            )],
+            "for {name}"
+        );
+        assert_eq!(
+            mcp_refusals_of(&format!(
+                r#"pub trait DocumentService<Ctx> {{
+                    /// Guides the model.
+                    #[service_schema_op(mcp(prompt, name = "{name}"))]
+                    async fn configure(&self, ctx: &Ctx, name: String) -> Result<String, VersionError>;
+                }}"#
+            )),
+            Vec::<String>::new(),
+            "for the prompt {name}"
+        );
+    }
 }
 
 #[test]

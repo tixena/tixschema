@@ -119,7 +119,7 @@ fn an_unknown_argument_names_every_argument() {
          the arguments are `transports`, written `transports = [\"amqp_rpc\"]`,\n       \
          `non_exhaustive`, written bare, `openapi`, written bare or \
          `openapi(title = \"...\", path = \"...\")`, and `mcp`, written \
-         `mcp(skills = \"skills\")` or `mcp(groups(lookups = \"...\"))`"
+         `mcp(skills = \"skills\")`, `mcp(groups(lookups = \"...\"))` or `mcp(skill_source)`"
     );
 }
 
@@ -133,6 +133,7 @@ fn the_flag_alone_asks_for_no_transport_and_reads_non_exhaustive() {
             groups_key: None,
             non_exhaustive: true,
             openapi: None,
+            skill_source: None,
             skills: None,
             transports: Vec::new(),
         }
@@ -148,6 +149,7 @@ fn the_flag_composes_with_a_transport_list() {
             groups_key: None,
             non_exhaustive: true,
             openapi: None,
+            skill_source: None,
             skills: None,
             transports: vec![Transport::AmqpRpc],
         }
@@ -232,6 +234,7 @@ fn bare_openapi_asks_for_the_document_with_neither_key() {
             groups_key: None,
             non_exhaustive: false,
             openapi: Some(openapi_asked(None, None)),
+            skill_source: None,
             skills: None,
             transports: vec![Transport::HttpRest],
         }
