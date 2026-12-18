@@ -16,6 +16,10 @@ const WRAPPED_KEY: &str = "value";
 /// The tools of the groups every server lists, which no service may name a tool of its own.
 const GROUP_TOOLS: [&str; 3] = ["mcp_list_groups", "mcp_enable_group", "mcp_disable_group"];
 
+/// The tools a server whose service declares `mcp(skill_source)` lists, which no service may name a
+/// tool of its own.
+const SKILL_TOOLS: [&str; 2] = ["mcp_list_skills", "mcp_read_skill"];
+
 /// Every refusal of `service`, joined, or `None` where it holds none.
 pub fn refusals(service: &ServiceDef) -> Option<syn::Error> {
     let mut refused: Vec<syn::Error> = Vec::new();
@@ -94,6 +98,14 @@ fn operation_refusals(operation: &OperationDef) -> Vec<syn::Error> {
             &format!("is the tool `{name}`"),
             "`mcp_list_groups`, `mcp_enable_group` and `mcp_disable_group` are the tools of the \
              groups on every server; write `mcp(name = \"...\")` with another name",
+        ));
+    }
+    if operation.is_mcp_tool() && SKILL_TOOLS.contains(&name) {
+        refused.push(refusal(
+            ident,
+            &format!("is the tool `{name}`"),
+            "`mcp_list_skills` and `mcp_read_skill` are the tools of the skills of a server whose \
+             service declares `mcp(skill_source)`; write `mcp(name = \"...\")` with another name",
         ));
     }
     if operation.is_mcp_prompt() {

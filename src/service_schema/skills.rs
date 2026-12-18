@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use syn::LitStr;
 
 const DESCRIPTION_LIMIT: usize = 1024;
-const NAME_LIMIT: usize = 64;
+pub const NAME_LIMIT: usize = 64;
 const MANIFEST: &str = "SKILL.md";
 
 /// The skill every server lists the groups of its tools through, which no service may declare.

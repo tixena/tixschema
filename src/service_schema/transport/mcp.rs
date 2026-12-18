@@ -10,6 +10,7 @@ mod listen;
 mod mismatches;
 pub mod prompts;
 pub mod resources;
+pub mod skill_source;
 mod skills;
 mod tasks;
 mod writer;

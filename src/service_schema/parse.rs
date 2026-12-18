@@ -104,6 +104,8 @@ pub struct ServiceDef {
     /// The trait as declared: `BillingService`.
     pub ident: Ident,
     pub operations: Vec<OperationDef>,
+    /// `mcp(skill_source)`: the application lists and serves skills while the server runs.
+    pub skill_source: bool,
     /// The folder `mcp(skills = "...")` names, read at expansion.
     pub skills: Option<SkillsFolder>,
 }
@@ -1574,6 +1576,7 @@ pub fn parse_service(declared: &ItemTrait) -> Result<ServiceDef, syn::Error> {
         groups: Vec::new(),
         ident: declared.ident.clone(),
         operations,
+        skill_source: false,
         skills: None,
     };
     if let Some(across) = service_refusals(&service) {

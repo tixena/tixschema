@@ -54,10 +54,27 @@ listens_through_every_entry_point_of!(
     MCP_GROUPS
 );
 
+listens_through_every_entry_point_of!(
+    the_handbook_dispatcher_listens_through_every_entry_point,
+    handbook_mcp,
+    HandbookServiceSchema,
+    Workshop,
+    |_call| Account::default()
+);
+listens_through_every_entry_point_of!(
+    the_shelf_dispatcher_listens_through_every_entry_point,
+    shelf_mcp,
+    ShelfServiceSchema,
+    Workshop,
+    |_call| Account::default(),
+    MCP_GROUPS
+);
+
 use crate::approval::Approvals;
 use crate::counsel::Counsels;
 use crate::document_mcp::{self, McpChange, McpEndpoint, McpHttpRequest, McpHttpSettings};
 use crate::groups::{Caller, Library};
+use crate::handbook::{Account, Workshop};
 use crate::job::Jobs;
 use crate::support::{
     Feed, Lines, Recorded, Seen, Tasks, answer, assert_error, assert_result, assert_task,
@@ -66,8 +83,9 @@ use crate::support::{
 use crate::tests::{Archive, Reporting};
 use crate::{
     ApprovalServiceSchema, BillingServiceSchema, CounselServiceSchema, DocumentServiceSchema,
-    ExportServiceSchema, JobServiceSchema, LookupServiceSchema, approval_mcp, billing_mcp,
-    counsel_mcp, export_mcp, job_mcp, lookup_mcp,
+    ExportServiceSchema, HandbookServiceSchema, JobServiceSchema, LookupServiceSchema,
+    ShelfServiceSchema, approval_mcp, billing_mcp, counsel_mcp, export_mcp, handbook_mcp, job_mcp,
+    lookup_mcp, shelf_mcp,
 };
 use alloc::collections::VecDeque;
 use core::future::pending;

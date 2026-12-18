@@ -1,4 +1,5 @@
-//! A service another crate reads, whose tools sit in a group.
+//! A service another crate reads, whose tools sit in a group, with a skill an operation writes
+//! and skills the application serves while it runs.
 
 use serde::{Deserialize, Serialize};
 use tixschema::{model_schema, service_schema};
@@ -32,7 +33,7 @@ pub enum EntryError {
 }
 
 /// Looks entries up in a ledger.
-#[service_schema(non_exhaustive, transports = ["mcp"], mcp(groups(lookups = "Finds an entry by its number.")))]
+#[service_schema(non_exhaustive, transports = ["mcp"], mcp(groups(lookups = "Finds an entry by its number."), skill_source))]
 pub trait LedgerService<Ctx> {
     /// Answers the entry a number names.
     #[service_schema_op(mcp(group = "lookups"))]
@@ -40,4 +41,8 @@ pub trait LedgerService<Ctx> {
 
     /// Answers the entry the number names, from the front of the ledger.
     async fn latest_entry(&self, ctx: &Ctx, req: EntryLookup) -> Result<Entry, EntryError>;
+
+    /// How to read the ledger's entries.
+    #[service_schema_op(mcp(skill = "ledger-reading", files = ["references/columns.md"]))]
+    async fn ledger_reading_skill(&self, ctx: &Ctx, path: String) -> Result<String, EntryError>;
 }

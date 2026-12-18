@@ -36,9 +36,11 @@ pub fn exec_service_schema(args: TokenStream, input: TokenStream) -> TokenStream
             // tripping both is told about each rather than about whichever was read first.
             let skills_refusal = read_skills(&mut service, &wanted);
             let groups_refusal = read_groups(&mut service, &wanted);
+            let source_refusal = read_skill_source(&mut service, &wanted);
             let combined_refusal = [
                 skills_refusal,
                 groups_refusal,
+                source_refusal,
                 multipart_envelope_refusal(&service, &wanted.transports),
                 stream_envelope_refusal(&service, &wanted.transports),
                 reserved_header_out_refusal(&service, &wanted.transports),
@@ -149,6 +151,25 @@ fn read_skills(
         }
         Err(refusal) => Some(refusal),
     }
+}
+
+/// Marks `service` as one whose skills the application lists and serves, or refuses
+/// `mcp(skill_source)` on a service that does not ask for `mcp`.
+fn read_skill_source(
+    service: &mut parse::ServiceDef,
+    wanted: &transport::ServiceArguments,
+) -> Option<syn::Error> {
+    let key = wanted.skill_source.as_ref()?;
+    if !wanted.transports.contains(&transport::Transport::Mcp) {
+        return Some(syn::Error::new(
+            key.span(),
+            "service_schema: `mcp(skill_source)` serves skills through the `mcp` transport, and \
+             this service does not ask for it\n       \
+             add \"mcp\" to `transports`, or remove `mcp(skill_source)`",
+        ));
+    }
+    service.skill_source = true;
+    None
 }
 
 /// Moves the groups `mcp(groups(...))` declares into `service`, or refuses them: written on a
