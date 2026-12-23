@@ -43,6 +43,8 @@ chrono = { version = ">=0.4.40", features = ["serde"] }
 # jiff 0.2: bson 3.1 converts a `Timestamp` of that line alone (`FromJiff02Timestamp`). Named `jiff`,
 # as the `as_number` hook writes `jiff::fmt::serde::timestamp::millisecond::…`.
 jiff = { version = "0.2", features = ["serde"] }
+# jiff 1, which bson 3.1 has no hook for: `tests/jiff_1_dates_bson3_tests.rs` stores its `Timestamp`.
+jiff-1 = { package = "jiff", version = "1", features = ["serde"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = ">=1.10"
 tokio = { version = ">=1.53.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
