@@ -356,3 +356,20 @@ fn a_hooked_path_of_a_type_bound_on_self_is_called() {
         r#"{ "scannedAt": { "$lt": Date(1791394800000 ms) } }"#
     );
 }
+
+#[test]
+fn the_guide_shows_the_two_hooks_that_compile_here() {
+    let (_header, hooks) = include_str!("jiff_date_hooks.rs")
+        .split_once("\n\n")
+        .unwrap();
+    for declared in ["pub mod date_hook {", "pub mod optional_date_hook {"] {
+        assert!(
+            hooks.contains(declared),
+            "`jiff_date_hooks.rs` no longer declares `{declared}`"
+        );
+    }
+    assert!(
+        include_str!("../../docs/guide/mongodb-operations.md").contains(hooks),
+        "the guide no longer shows these hooks verbatim:\n{hooks}"
+    );
+}

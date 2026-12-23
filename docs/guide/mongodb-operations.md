@@ -578,6 +578,89 @@ For the instant `2026-10-07T17:40:00Z`, the two filters, the hooked date as a BS
 
 Each hook lives behind the `bson` library's `chrono-0_4` feature. A jiff `Timestamp` is stored as a BSON date through version 3's `bson::serde_helpers::datetime::FromJiff02Timestamp`, behind its `jiff-0_2` feature, which converts a `Timestamp` of jiff 0.2: a filter on a field written `#[serde(with = "date_hook")] pub closes_at: jiff::Timestamp`, with that hook bound as `date_hook`, writes a BSON date. Version 2 of the `bson` library has no jiff hook. The path of the attribute is called as it is written, type arguments included, so a hook written `::serde_with::As::<Option<FromChrono04DateTime>>` on an `Option` of a date is the one its path writes through. A hook on a field that holds a list writes the whole list, so that field is one whole value, a `Field<Root, Vec<T>>`.
 
+#### A jiff `Timestamp` as a BSON date
+
+The hook depends on the versions of `jiff` and of the `bson` library your crate lists:
+
+| | jiff 0.2 | jiff 1 |
+|---|---|---|
+| **`bson` 3** | `bson::serde_helpers::datetime::FromJiff02Timestamp`, behind the `jiff-0_2` feature | the modules below |
+| **`bson` 2** | the modules below | the modules below |
+
+Copy the two modules into one module of your crate, `date_hook` for a `Timestamp` and `optional_date_hook` for an `Option<Timestamp>`:
+
+```rust
+/// A jiff `Timestamp` stored as a BSON date, in whole milliseconds.
+pub mod date_hook {
+    use jiff::Timestamp;
+    use serde::de::Error as _;
+    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Timestamp, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let stored = bson::DateTime::deserialize(deserializer)?;
+        Timestamp::from_millisecond(stored.timestamp_millis()).map_err(D::Error::custom)
+    }
+
+    pub fn serialize<S>(at: &Timestamp, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        bson::DateTime::from_millis(at.as_millisecond()).serialize(serializer)
+    }
+}
+
+/// That hook over an `Option` of a `Timestamp`.
+pub mod optional_date_hook {
+    use jiff::Timestamp;
+    use serde::de::Error as _;
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    use super::date_hook;
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let stored = Option::<bson::DateTime>::deserialize(deserializer)?;
+        stored
+            .map(|at| Timestamp::from_millisecond(at.timestamp_millis()).map_err(D::Error::custom))
+            .transpose()
+    }
+
+    /// serde hands a hook its field by reference, here an `Option`: read as the date it may hold.
+    pub fn serialize<'held, S, T>(value: &'held T, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        &'held T: Into<Option<&'held Timestamp>>,
+    {
+        let held: Option<&Timestamp> = value.into();
+        match held {
+            Some(at) => date_hook::serialize(at, serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+}
+```
+
+Then import the two and name each one on its field:
+
+```rust
+#[model_schema(enable = ["decode_with", "mongodb"])]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shift {
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "optional_date_hook")]
+    pub ended_at: Option<Timestamp>,
+    #[serde(with = "date_hook")]
+    pub started_at: Timestamp,
+}
+```
+
+Both fields are stored as BSON dates, and a typed filter or update on either writes one. A BSON date holds whole milliseconds, so a finer fraction is dropped: `17:40:00.123456789` is stored as `17:40:00.123`.
+
 ### A type tixschema has not seen
 
 A field typed with a flagged model, one that lists `"mongodb"` or `"decode_with"` alone, is a `Model`, an `OptionalModel` or a `ModelList` only where tixschema has already expanded the model: a struct or an enum `#[model_schema]` is written on **above** the type that holds it, in the same crate. A type of another crate, one declared below, a plain `type` alias and the type itself are held as one whole value, a `Field`, an `OptionalField` or a `ListField` over the type, with the operators of that kind over the whole value. This is the reason every model of the section's examples is declared above `Invoice`.
