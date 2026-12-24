@@ -3390,7 +3390,12 @@ fn shared_key_check(
          key of its own."
     );
     let (one, other) = (&first.1, &second.1);
-    quote_spanned! { span=>
+    // The assertion alone carries the member's span, where it is reported: a consumer's lints judge
+    // tokens under that span as hand-written.
+    let assertion = quote_spanned! { span=>
+        ::core::assert!(TIXSCHEMA_SHARED.is_none(), "{}", TIXSCHEMA_MESSAGE);
+    };
+    quote! {
         {
             const TIXSCHEMA_SHARED: ::core::option::Option<&str> = tixschema_shared_key(#one, #other);
             const TIXSCHEMA_KEY: &str = match TIXSCHEMA_SHARED {
@@ -3407,7 +3412,7 @@ fn shared_key_check(
                 ::core::result::Result::Ok(text) => text,
                 ::core::result::Result::Err(_) => "",
             };
-            ::core::assert!(TIXSCHEMA_SHARED.is_none(), "{}", TIXSCHEMA_MESSAGE);
+            #assertion
         }
     }
 }
