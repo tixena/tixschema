@@ -260,7 +260,7 @@ impl<Change> Default for Feed<Change> {
     }
 }
 
-impl<Change> Feed<Change> {
+impl<Change: Send> Feed<Change> {
     /// Ends the stream the feed is the source of.
     pub fn close(&self) {
         let mut fed = self.held.lock().unwrap();
