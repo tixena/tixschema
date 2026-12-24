@@ -1,4 +1,4 @@
-#### From 0.7.1 to the next release
+#### From 0.7.1 to 0.7.2
 
 Four rules meet a crate that serves skills over `mcp`:
 
