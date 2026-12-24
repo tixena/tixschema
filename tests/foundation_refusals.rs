@@ -163,7 +163,9 @@ mod tests {
         }
     }
 
-    /// Held to the code, the message, the label and the note tixschema writes into each error.
+    /// Held to the code, the message, the label and the note tixschema writes. The member draws two
+    /// errors: the first bound's always carries that text, and the reader's carries it on some
+    /// releases and is rustc's own `E0271` between the same two types on others.
     #[test]
     fn a_member_written_with_an_alias_no_model_schema_recorded_is_refused() {
         let errors = errors_of(
@@ -180,6 +182,10 @@ mod tests {
              its own parameters$"
         ))
         .unwrap();
+        let mismatch = Regex::new(&format!(
+            r"expected struct `{path}Page<PageDraft<{path}Parcel<ParcelDraft>>>`\s+found struct `{path}Parcel<ParcelDraft>`"
+        ))
+        .unwrap();
         let written = [
             "write the generic model the alias names, with its parameters filled, in place of the \
              alias",
@@ -187,7 +193,18 @@ mod tests {
              `PagesOf<Parcel>` is written `Page<Page<Parcel>>`",
         ];
         assert_eq!(errors.len(), 2, "another count of errors: {errors:#?}");
-        for error in &errors {
+        let (reworded, refused): (Vec<&Value>, Vec<&Value>) = errors
+            .iter()
+            .partition(|error| error["code"]["code"] == "E0271");
+        assert!(
+            !refused.is_empty(),
+            "no error carries tixschema's text: {errors:#?}"
+        );
+        for error in reworded {
+            let rendered = error["rendered"].as_str().unwrap_or_default();
+            assert!(mismatch.is_match(rendered), "got:\n{rendered}");
+        }
+        for error in refused {
             assert_eq!(error["code"]["code"], "E0277", "got: {error:#?}");
             assert!(
                 message.is_match(error["message"].as_str().unwrap_or_default()),
