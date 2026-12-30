@@ -733,9 +733,9 @@ fn transport_type(service: &str) -> String {
          has\n \
          * to reserve a key for routing. The payload is handed over as a value rather than as \
          bytes:\n \
-         * a transport merges its own fields — a correlation id, an error flag — into the object \
-         before\n \
-         * serializing it, and neither is reachable behind an encoded buffer.\n \
+         * the transport writes it to its own wire. What the transport adds, a correlation id or an \
+         error\n \
+         * flag, travels in the headers or the properties of the message, never inside the payload.\n \
          *\n \
          * Headers travel beside the payload both ways, each value JSON-encoded: a request's \
          `header_in`\n \

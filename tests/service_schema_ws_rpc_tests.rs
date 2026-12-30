@@ -13,6 +13,15 @@ extern crate alloc;
 mod tests;
 
 #[cfg(test)]
+#[macro_use]
+#[path = "service_schema_ws_rpc_tests/frame_tests.rs"]
+mod frame_tests;
+
+#[cfg(test)]
+#[path = "service_schema_ws_rpc_tests/shelf_transport.rs"]
+mod shelf_transport;
+
+#[cfg(test)]
 #[path = "service_schema_ws_rpc_tests/ws_transport.rs"]
 mod ws_transport;
 
@@ -24,5 +33,7 @@ mod ws_client;
 #[path = "service_schema_ws_rpc_tests/events_client.rs"]
 mod events_client;
 
+#[cfg(test)]
+use frame_tests::{ShelfDesk, shelf_desk_schema};
 #[cfg(test)]
 use tests::{DocumentSession, SessionEvents, document_session_schema, session_events_schema};

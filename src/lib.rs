@@ -2407,12 +2407,11 @@ impl orders_client::Transport for InMemory {
         let reply = orders_ws::answer(&frame, &OrderBook, &())
             .await
             .ok_or("the dispatcher sent no reply")?;
-        let Ok(orders_client::Frame::Reply { envelope, .. }) = orders_client::Frame::decode(&reply)
+        let Ok(orders_client::Frame::Reply { headers, .. }) = orders_client::Frame::decode(&reply)
         else {
             return Err(format!("not a reply frame: {reply}"));
         };
-        let encoded = serde_json::to_vec(&envelope).map_err(|refused| refused.to_string())?;
-        Ok((encoded, Vec::new()))
+        Ok((reply.into_bytes(), headers))
     }
 }
 

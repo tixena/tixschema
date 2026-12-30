@@ -907,8 +907,8 @@ fn events_client_frame_session_completes_a_request_and_reply_round_trip_and_answ
     .unwrap();
     assert_eq!(headers, Vec::new());
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&encoded).unwrap(),
-        serde_json::json!({ "ok": true }),
+        str::from_utf8(&encoded).unwrap(),
+        r#"{"kind":"reply","id":"1","service":"SessionEvents","ok":true}"#,
     );
 
     let pinged = poll_by_hand(pin!(session.deliver(r#"{"kind":"ping"}"#)).as_mut());

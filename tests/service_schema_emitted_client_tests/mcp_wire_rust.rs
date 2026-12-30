@@ -98,10 +98,12 @@ impl mcp_wire_amqp_transport::Reply for AmqpCapture {
         *self.settled.lock().unwrap() = Some((serde_json::to_vec(&framed).unwrap(), Vec::new()));
     }
 
-    async fn send<T>(&self, value: T, headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = shelf_wire_service_schema::Answered::answering(outcome);
         ready(()).await;
         *self.settled.lock().unwrap() = Some((serde_json::to_vec(&value).unwrap(), headers));
     }
@@ -242,7 +244,9 @@ fn written(text: &str) -> Value {
 fn the_ws_rpc_dispatcher_answers_the_blocks_in_the_mcp_block_form() {
     let (_, reply) = over_ws("describe-shelf", &json!({ "shelf": "history" }));
     assert!(
-        reply.contains(&format!(r#""ok":true,"value":{BLOCKS},"#)),
+        reply.ends_with(&format!(
+            r#""ok":true,"service":"ShelfWireService","value":{BLOCKS}}}"#
+        )),
         "{reply}"
     );
 }
@@ -251,7 +255,9 @@ fn the_ws_rpc_dispatcher_answers_the_blocks_in_the_mcp_block_form() {
 fn the_ws_rpc_dispatcher_answers_the_messages_in_the_mcp_message_form() {
     let (_, reply) = over_ws("review-shelf", &json!("history"));
     assert!(
-        reply.contains(&format!(r#""ok":true,"value":{MESSAGES},"#)),
+        reply.ends_with(&format!(
+            r#""ok":true,"service":"ShelfWireService","value":{MESSAGES}}}"#
+        )),
         "{reply}"
     );
 }
@@ -574,7 +580,9 @@ fn the_listing_is_answered_on_every_transport_in_the_page_form() {
     assert_eq!((status, body.as_str()), (200, PAGE));
     let (_, reply) = over_ws("list-shelves", &Value::Null);
     assert!(
-        reply.contains(&format!(r#""ok":true,"value":{PAGE},"#)),
+        reply.ends_with(&format!(
+            r#""ok":true,"service":"ShelfWireService","value":{PAGE}}}"#
+        )),
         "{reply}"
     );
     let http = mcp_wire_http_rest_client::ShelfWireServiceClient::new(HttpLoop);

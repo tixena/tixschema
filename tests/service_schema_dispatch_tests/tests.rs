@@ -347,10 +347,12 @@ pub mod a_message_annotated_with_a_constraint {
             self.faults.lock().unwrap().push(fault);
         }
 
-        async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+        async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
         where
             T: Serialize + Send,
+            E: Serialize + Send,
         {
+            let value = gate_service_schema::Answered::answering(outcome);
             ready(()).await;
             self.settled
                 .lock()
@@ -1057,10 +1059,12 @@ impl amqp_transport::Reply for ProbeReply {
         self.record(Settled::Fault(fault));
     }
 
-    async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = probe_service_schema::Answered::answering(outcome);
         ready(()).await;
         self.record(Settled::Sent(serde_json::to_string(&value).unwrap()));
     }
@@ -1074,10 +1078,12 @@ impl second_amqp_transport::Reply for ProbeReply {
         self.record(Settled::Fault(fault));
     }
 
-    async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = probe_service_schema::Answered::answering(outcome);
         ready(()).await;
         self.record(Settled::Sent(serde_json::to_string(&value).unwrap()));
     }

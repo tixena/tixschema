@@ -22,10 +22,16 @@ impl Reply for ProbeReply {
         ready(())
     }
 
-    fn send<T>(&self, value: T, _headers: Vec<(String, String)>) -> impl Future<Output = ()> + Send
+    fn send<T, E>(
+        &self,
+        outcome: Result<T, E>,
+        _headers: Vec<(String, String)>,
+    ) -> impl Future<Output = ()> + Send
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = parcel_desk_schema::Answered::answering(outcome);
         self.sent
             .lock()
             .unwrap()

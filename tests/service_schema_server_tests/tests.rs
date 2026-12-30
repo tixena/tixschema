@@ -99,10 +99,12 @@ impl amqp_server::Reply for ProbeReply {
         self.record(Settled::Fault(fault));
     }
 
-    async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = ping_service_schema::Answered::answering(outcome);
         ready(()).await;
         self.record(Settled::Sent(serde_json::to_string(&value).unwrap()));
     }
