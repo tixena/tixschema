@@ -187,6 +187,10 @@ there by its `$defs` name before any test compares its bytes.
 - `tests/crates_apart/sealed_parcel_desk/` and `tests/sealed_parcel_desk_tests.rs`: a crate that
   places the transports of a `non_exhaustive` service, and the test binary that builds what they
   seal from another crate. The root lists it with its `service` feature on.
+- `tests/crates_apart/specimen_desk/` and `tests/mcp_dispatch_tests/answer_text_tests.rs`: a crate
+  that places the `mcp` dispatcher and client of a service under `deny(warnings)`, and the tests
+  that hold the text of each answer to its bytes, and what the client reads out of each answer to
+  its value or its fault's words.
 
 ### Running Single Tests During Development
 

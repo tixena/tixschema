@@ -31,6 +31,10 @@ Seven rules meet a crate that reads `ws_rpc` frames:
 - **A payload or a value that holds one key twice is refused by a struct**, ``duplicate field `page` ``, as `amqp_rpc` refuses it, where the last of the two was read. Where a payload breaks its type in more than one place, the refusal names the first in the order of the text.
 - **`FrameReply::faulted()` answers the fault a request was answered with**, for a program that wrote a `Reply` of its own to hear it. See [The `ws_rpc` Transport](ws-rpc.md).
 
+One rule meets a host that puts `mcp` services behind one endpoint:
+
+- **The `Value` that `route` answers for a `tools/call` holds no `structuredContent` and no `content` where the tool answered a value**: the value is there as text, under a key of its own, until the endpoint writes the answer. `serve`, `answer` and their HTTP forms answer the same bytes as before, with both. A host that looks inside reads the text `serve` answers.
+
 #### From 0.7.1 to 0.7.2
 
 Four rules meet a crate that serves skills over `mcp`:

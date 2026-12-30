@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 pub const ORIGIN: &str = "https://app.example.com";
 const SETTINGS: McpHttpSettings<'static> = McpHttpSettings::new(&[ORIGIN], None);
 
-fn headers_for(message: &Value) -> Vec<(String, String)> {
+pub fn headers_for(message: &Value) -> Vec<(String, String)> {
     let method = message["method"].as_str().unwrap().to_owned();
     let mut headers = vec![
         ("Content-Type".to_owned(), "application/json".to_owned()),

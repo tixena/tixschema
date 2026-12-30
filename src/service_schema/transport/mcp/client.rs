@@ -12,11 +12,13 @@ use crate::service_schema::transport::amqp_rpc::{
     Generated, answers, call_message, fault_mirror_readers, fault_wire_types, outbound_refusal,
     placement_doc,
 };
+use crate::service_schema::transport::ws_rpc::whole_reader;
 use crate::service_schema::transport::{Transport, client_macro_ident};
 use proc_macro2::TokenStream;
 use quote::ToTokens as _;
 use quote::{format_ident, quote};
 use syn::Ident;
+use syn::Index;
 use syn::Type;
 
 /// The message a seam carries.
@@ -113,6 +115,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
     let prompting = service.operations.iter().any(OperationDef::is_mcp_prompt);
     let helpers = helpers(fault);
     let reading_tools = tools.then(|| tool_reader(fault));
+    let (answer_types, reading_values) = value_reading(service).unzip();
     let reading_prompts = prompting.then(|| prompt_reader(fault));
     let texting = service
         .operations
@@ -140,6 +143,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 }
 
                 #wire
+                #answer_types
                 #readers
 
                 #[doc = #client_doc]
@@ -167,6 +171,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 #canonical
                 #helpers
                 #reading_tools
+                #reading_values
                 #reading_prompts
                 #reading_text
                 #blocks
@@ -276,6 +281,85 @@ fn tool_reader(fault: &TokenStream) -> TokenStream {
                 return ::core::result::Result::Err(reported_fault(tool, carried));
             }
             ::core::result::Result::Ok(::core::result::Result::Err(carried))
+        }
+    }
+}
+
+/// The types and the functions a tool's success is read through, where a tool answers one.
+fn value_reading(service: &ServiceDef) -> Option<(TokenStream, TokenStream)> {
+    service
+        .operations
+        .iter()
+        .any(|operation| direct_success(operation).is_some())
+        .then(|| (answer_types(), value_reader()))
+}
+
+/// The part of an answer that holds a tool's structured value.
+fn answer_types() -> TokenStream {
+    quote! {
+        /// An answer, as far as the structured value of its result.
+        #[derive(::serde::Deserialize)]
+        struct StructuredAnswer<V> {
+            result: StructuredResult<V>,
+        }
+
+        /// A result, as far as its structured value.
+        #[derive(::serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct StructuredResult<V> {
+            structured_content: V,
+        }
+    }
+}
+
+/// What reads a tool's success from the text of the answer into the declared type, with no `Value`
+/// of it.
+fn value_reader() -> TokenStream {
+    let whole_reader = whole_reader();
+    quote! {
+        /// The structured value of a success, read from the text of its answer into the declared
+        /// type. `None` for any other answer, and for a value the read refuses, which
+        /// `read_answer` then says why.
+        fn read_structured<V>(text: &str) -> ::core::option::Option<V>
+        where
+            V: ::serde::de::DeserializeOwned,
+        {
+            if !succeeded(text) {
+                return ::core::option::Option::None;
+            }
+            ::serde_json::from_str::<StructuredAnswer<V>>(text)
+                .ok()
+                .map(|answer| answer.result.structured_content)
+        }
+
+        #whole_reader
+
+        /// Whether an answer is the success of a tool. Nothing of it is stored.
+        fn succeeded(text: &str) -> bool {
+            fn present<'de, D>(deserializer: D) -> ::core::result::Result<bool, D::Error>
+            where
+                D: ::serde::Deserializer<'de>,
+            {
+                <::serde::de::IgnoredAny as ::serde::Deserialize>::deserialize(deserializer).map(|_| true)
+            }
+
+            #[derive(::serde::Deserialize)]
+            struct Head {
+                #[serde(default, deserialize_with = "present")]
+                error: bool,
+                result: HeadResult,
+            }
+
+            #[derive(::serde::Deserialize)]
+            struct HeadResult {
+                #[serde(default, rename = "isError")]
+                is_error: ::serde_json::Value,
+            }
+
+            text.trim_start().starts_with('{')
+                && ::serde_json::from_str::<Head>(text)
+                    .is_ok_and(|head| !head.error && head.result.is_error != true)
+                && reads_whole(text)
         }
     }
 }
@@ -505,26 +589,19 @@ fn message_reader(fault: &TokenStream, module: &Ident) -> TokenStream {
 fn exchange(fault: &TokenStream, tools: bool, prompting: bool) -> TokenStream {
     let calling = tools.then(|| {
         quote! {
-            /// Sends one `tools/call` and reads the answer.
+            /// Sends one `tools/call` and answers the text that came back.
             async fn exchange<T>(
                 transport: &T,
                 next: &::core::sync::atomic::AtomicU64,
                 tool: &'static str,
                 arguments: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
-                blocks: bool,
-            ) -> ::core::result::Result<
-                ::core::result::Result<::serde_json::Value, ::serde_json::Value>,
-                #fault,
-            >
+            ) -> ::core::result::Result<::std::string::String, #fault>
             where
                 T: Transport + ::core::marker::Sync,
             {
-                match sent(transport, next, "tools/call", tool, arguments).await {
-                    ::core::result::Result::Ok(answer) => read_answer(tool, &answer, blocks),
-                    ::core::result::Result::Err(uncarried) => {
-                        ::core::result::Result::Err(#fault::transport_failure(tool, &uncarried))
-                    }
-                }
+                sent(transport, next, "tools/call", tool, arguments)
+                    .await
+                    .map_err(|uncarried| #fault::transport_failure(tool, &uncarried))
             }
         }
     });
@@ -708,6 +785,7 @@ fn method(operation: &OperationDef, generated: &Generated, schema: &Ident) -> To
     );
     let header_writes = header_writes(operation, generated);
     let blocks = operation.mcp.content.is_some();
+    let direct = direct_success(operation).map(|carried| direct_read(&carried));
     let settled = settled(operation, tool, generated);
     quote! {
         #[doc = #doc]
@@ -734,7 +812,13 @@ fn method(operation: &OperationDef, generated: &Generated, schema: &Ident) -> To
                     #not_an_object
                 }
                 #(#header_writes)*
-                let settled = exchange(&self.transport, &self.next, #tool, arguments, #blocks).await;
+                let settled = match exchange(&self.transport, &self.next, #tool, arguments).await {
+                    ::core::result::Result::Ok(answer) => {
+                        #direct
+                        read_answer(#tool, &answer, #blocks)
+                    }
+                    ::core::result::Result::Err(uncarried) => ::core::result::Result::Err(uncarried),
+                };
                 #settled
             }
         }
@@ -842,6 +926,64 @@ fn content_read(
         match read_blocks(#tool, &#source["content"]) {
             ::core::result::Result::Ok(read) => ::core::result::Result::Ok(read),
             ::core::result::Result::Err(reported) => #refused,
+        }
+    }
+}
+
+/// What a tool's success carries where it is read from the text of the answer into its own type:
+/// `None` for a prompt, for a tool that answers blocks and for one that answers nothing.
+fn direct_success(operation: &OperationDef) -> Option<Carried> {
+    let OperationOutcome::Reply {
+        error: _error,
+        success,
+    } = &operation.outcome
+    else {
+        return None;
+    };
+    let carried = success_carried(operation, success);
+    (operation.is_mcp_tool() && operation.mcp.content.is_none() && !carried.unit).then_some(carried)
+}
+
+/// The statement that returns the success `answer` holds, the value and each header read into its
+/// own type. Any other answer, one the read refuses included, goes on to `read_answer`.
+fn direct_read(carried: &Carried) -> TokenStream {
+    let value_types = &carried.value_types;
+    if carried.header_names.is_empty() {
+        let value_type = &value_types[0];
+        return quote! {
+            if let ::core::option::Option::Some(read) = read_structured::<#value_type>(&answer) {
+                return ::core::result::Result::Ok(read);
+            }
+        };
+    }
+    let names = &carried.header_names;
+    let header_types = &carried.header_types;
+    let headers: Vec<Ident> = (0..names.len())
+        .map(|position| format_ident!("carried_header_{position}"))
+        .collect();
+    let (values, value_type) = if value_types.len() == 1 {
+        let only_type = &value_types[0];
+        (quote!(read.value), quote!(#only_type))
+    } else {
+        let positions = (0..value_types.len()).map(Index::from);
+        (
+            quote!(#(read.value.#positions),*),
+            quote!((#(#value_types),*)),
+        )
+    };
+    quote! {
+        {
+            #[derive(::serde::Deserialize)]
+            struct ValueAndHeaders {
+                #(
+                    #[serde(rename = #names)]
+                    #headers: #header_types,
+                )*
+                value: #value_type,
+            }
+            if let ::core::option::Option::Some(read) = read_structured::<ValueAndHeaders>(&answer) {
+                return ::core::result::Result::Ok((#values, #(read.#headers),*));
+            }
         }
     }
 }
