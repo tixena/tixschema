@@ -1678,6 +1678,7 @@ fn dispatched_twice_over(operation: &str, payload: &str) -> (Vec<String>, Vec<Se
 
 /// Dispatches one message and answers with what the service saw and how the message was settled.
 fn dispatched(operation: &str, payload: &str) -> (Vec<String>, Vec<Settled>) {
+    listening();
     let service = ProbeBackEnd::new();
     let reply = ProbeReply::new();
     let ctx = "probe".to_owned();
@@ -1703,11 +1704,16 @@ fn only_fault(settled: &[Settled]) -> Option<&probe_service_schema::ServiceFault
     }
 }
 
+/// Installs the one subscriber of the binary, ahead of any dispatch: a callsite another test
+/// reaches while the subscriber is being installed caches as never-interested.
+fn listening() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| set_global_default(Recorder).unwrap());
+}
+
 /// Dispatches one message with a subscriber of our own in place, and answers with both accounts of
 /// it: what the caller was told, and what the operator's records hold.
 fn recorded(operation: &str, payload: &str) -> (Vec<Settled>, Vec<Recorded>) {
-    static INSTALLED: Once = Once::new();
-    INSTALLED.call_once(|| set_global_default(Recorder).unwrap());
     WRITTEN.with_borrow_mut(Vec::clear);
     let (_reached, settled) = dispatched(operation, payload);
     (settled, WRITTEN.with_borrow(Clone::clone))
@@ -1926,6 +1932,7 @@ fn dispatch_returns_after_a_handler_panics_so_the_transport_can_still_settle_the
     let service = ProbeBackEnd::new();
     let reply = ProbeReply::new();
     let ctx = "probe".to_owned();
+    listening();
     let returned = poll_once(amqp_transport::dispatch(
         &service,
         &ctx,
