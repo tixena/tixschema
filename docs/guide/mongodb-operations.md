@@ -25,7 +25,7 @@ bson = "2.15"
 With its default features off and `bson-3` on, it is built for version 3:
 
 ```toml
-mongodb = { version = "3.9", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
+mongodb = { version = "3.10.2", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
 bson = { version = "3.1", features = ["serde"] }
 ```
 

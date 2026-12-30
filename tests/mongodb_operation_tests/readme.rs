@@ -86,7 +86,7 @@ const QUOTED_ERRORS: [(&str, &str); 16] = [
 ];
 
 /// The line the README lists the driver built for version 3 of the `bson` library with.
-const SHOWN_DRIVER_FOR_3: &str = r#"mongodb = { version = "3.9", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }"#;
+const SHOWN_DRIVER_FOR_3: &str = r#"mongodb = { version = "3.10.2", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }"#;
 
 /// The emitters whose doc comments record a refusal beside the run that earned it.
 const OPERATIONS_EMITTER: &str = include_str!("../../src/features/recovering_decode/operations.rs");
