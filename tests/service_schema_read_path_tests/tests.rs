@@ -249,10 +249,12 @@ impl amqp_transport::Reply for Captured {
         *self.0.lock().unwrap() = Some(serde_json::to_value(&fault).unwrap());
     }
 
-    async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = document_service_schema::Answered::answering(outcome);
         ready(()).await;
         *self.0.lock().unwrap() =
             Some(json!({ "answered": serde_json::to_value(&value).unwrap() }));

@@ -82,6 +82,12 @@ invoice_lookups = { path = "tests/crates_apart/invoice_lookups" }
 # A crate apart that places the transports of a `non_exhaustive` service, so a test binary builds
 # what they seal from another crate.
 sealed_parcel_desk = { path = "tests/crates_apart/sealed_parcel_desk", features = ["service"] }
+# A crate apart that places the `amqp_rpc`, `mcp` and `ws_rpc` transports of a service whose messages
+# hold many rows, for the test binary that counts their memory.
+large_rows = { path = "tests/crates_apart/large_rows", features = ["service"] }
+# A crate apart that places the `mcp` transport of a service whose answers a JSON text can be
+# written differently for, under `deny(warnings)`, for the tests that hold each answer to its bytes.
+specimen_desk = { path = "tests/crates_apart/specimen_desk", features = ["service"] }
 # A crate apart that declares the types a Kotlin holder names in a member, which the holder's
 # expansion has never seen.
 kotlin_members_apart = { path = "tests/crates_apart/kotlin_members_apart", features = ["bounded_brand"] }

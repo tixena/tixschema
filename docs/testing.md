@@ -187,6 +187,17 @@ there by its `$defs` name before any test compares its bytes.
 - `tests/crates_apart/sealed_parcel_desk/` and `tests/sealed_parcel_desk_tests.rs`: a crate that
   places the transports of a `non_exhaustive` service, and the test binary that builds what they
   seal from another crate. The root lists it with its `service` feature on.
+- `tests/crates_apart/large_rows/` and `tests/transport_memory_tests.rs`: a crate that places the
+  `amqp_rpc`, `mcp` and `ws_rpc` transports of a service whose messages hold many small rows, and
+  the test binary that holds the most memory each transport takes for one message of 1 MiB to a
+  multiple of its size. The binary installs a global allocator that counts the bytes each thread
+  holds, so the tests run in parallel and read no clock, socket or broker. The limit is 4 times
+  where the Rust value was made before, and 10 times where it is part of what is counted. A
+  transport that stops building a tree of its message gets its case here.
+- `tests/crates_apart/specimen_desk/` and `tests/mcp_dispatch_tests/answer_text_tests.rs`: a crate
+  that places the `mcp` dispatcher and client of a service under `deny(warnings)`, and the tests
+  that hold the text of each answer to its bytes, and what the client reads out of each answer to
+  its value or its fault's words.
 
 ### Running Single Tests During Development
 

@@ -108,10 +108,12 @@ impl bare_amqp_transport::Reply for Recorder {
         self.record(&fault);
     }
 
-    async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = bare_service_schema::Answered::answering(outcome);
         ready(()).await;
         self.record(&value);
     }
@@ -151,10 +153,12 @@ impl note_amqp_transport::Reply for Recorder {
         self.record(&fault);
     }
 
-    async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = note_service_schema::Answered::answering(outcome);
         ready(()).await;
         self.record(&value);
     }
@@ -282,19 +286,22 @@ fn the_reply_handle_carries_an_answer_arm_neither_lean_service_ever_reaches() {
     let bare = Recorder::default();
     poll_once(bare_amqp_transport::Reply::send(
         &bare,
-        "answered",
+        Ok::<_, ()>("answered"),
         Vec::new(),
     ))
     .unwrap();
     let note = Recorder::default();
     poll_once(note_amqp_transport::Reply::send(
         &note,
-        "answered",
+        Ok::<_, ()>("answered"),
         Vec::new(),
     ))
     .unwrap();
     for settled in [bare.settled(), note.settled()] {
-        assert_eq!(settled, vec![serde_json::json!("answered")]);
+        assert_eq!(
+            settled,
+            vec![serde_json::json!({ "ok": true, "value": "answered" })]
+        );
     }
 }
 

@@ -1,3 +1,40 @@
+#### From 0.7.2 to the next version
+
+A service writes an answer, and a client a request, straight from its Rust type, and each side reads a message straight into it, with no `serde_json::Value` of the whole message between. Three rules meet a crate that writes a `Reply` of its own or places an `amqp_rpc` server:
+
+- **A `Reply` of your own receives the outcome**, the `Result` the implementation answered, where `send` received one value of any type:
+
+  ```rust,ignore
+  // 0.7.2
+  async fn send<T>(&self, value: T, headers: Vec<(String, String)>)
+  where
+      T: Serialize + Send,
+
+  // next version
+  async fn send<T, E>(&self, outcome: Result<T, E>, headers: Vec<(String, String)>)
+  where
+      T: Serialize + Send,
+      E: Serialize + Send,
+  ```
+
+  A `send` that does not change stops the build with ``error[E0049]: method `send` has 1 type parameter but its trait declaration has 2 type parameters``. One that hands the answer to another `Reply` hands over `outcome`, one that looked for `ok` in the value matches on `outcome`, and one that writes the envelope itself writes `Answered::answering(outcome)`.
+- **`reply` receives the outcome and answers bytes, `outgoing_headers` receives `true` for a failure, and `framed_fault` is gone** from the module of an `amqp_rpc` server: `reply(&answered)` becomes `reply(&outcome)?`, which answers `("response", bytes)` or `("error", bytes)`, and `fault_reply(&fault)?` answers `("fault", bytes)`, the bytes the fault's own JSON.
+- **An `f32` crosses in its own digits** in an `amqp_rpc` or `ws_rpc` reply: `0.1` was written `0.10000000149011612`, and both read as the same `f32`. The keys of a body and of a reply frame can stand in another order than before, which JSON gives no meaning to.
+
+Seven rules meet a crate that reads `ws_rpc` frames:
+
+- **`Frame::Reply` holds `headers`, a list of pairs, where it held `envelope`.** A `Transport` written by hand that serialized `envelope` hands over the text of the reply as it came: `Ok((reply.into_bytes(), headers))`.
+- **A frame that holds a label that is no string, `"id": 5`, or one of its own keys twice, is refused by `Frame::decode`**, also where the label was not looked at, as in a `ping`. `answer` and `FrameSession::deliver` ignore it.
+- **`IncomingMessage::payload()` is gone from a `ws_rpc` dispatcher**, whose message is the text of the whole frame: `frame()` answers it, and `IncomingMessage::new` takes it. `amqp_rpc` keeps `payload()`.
+- **`FrameSession`'s `Transport::request` answers the whole reply, with its labels**, where it answered the reply without `kind`, `id` and `service`. A position in the words of a refused reply counts from the start of that text.
+- **An `f32` in a request crosses in its own digits**, as in a reply.
+- **A payload or a value that holds one key twice is refused by a struct**, ``duplicate field `page` ``, as `amqp_rpc` refuses it, where the last of the two was read. Where a payload breaks its type in more than one place, the refusal names the first in the order of the text.
+- **`FrameReply::faulted()` answers the fault a request was answered with**, for a program that wrote a `Reply` of its own to hear it. See [The `ws_rpc` Transport](ws-rpc.md).
+
+One rule meets a host that puts `mcp` services behind one endpoint:
+
+- **The `Value` that `route` answers for a `tools/call` holds no `structuredContent` and no `content` where the tool answered a value**: the value is there as text, under a key of its own, until the endpoint writes the answer. `serve`, `answer` and their HTTP forms answer the same bytes as before, with both. A host that looks inside reads the text `serve` answers.
+
 #### From 0.7.1 to 0.7.2
 
 Four rules meet a crate that serves skills over `mcp`:

@@ -58,19 +58,20 @@ fn dispatcher_macro(
     let with_send = declares_a_reply(service);
     let service_const = frame_codec_const(&contract.to_string());
     let frame_type = frame_codec_type(Side::Dispatcher, non_exhaustive);
-    let reply_struct_type = frame_reply_type();
-    let incoming_type = incoming_message(claims_headers);
+    let reply_struct_type = frame_reply_type(&module);
+    let incoming_type = incoming_message(claims_headers, true);
     let reply_trait_type = reply_trait(contract, &module, with_send);
     let refusal_type = if service.operations.is_empty() {
         TokenStream::new()
     } else {
         refusal_type()
     };
+    let head_type = frame_head_type(Side::Dispatcher);
     let frame_impl = frame_codec_impl(Side::Dispatcher);
-    let reply_struct_impl = frame_reply_impl();
+    let reply_struct_impl = frame_reply_impl(&module);
     let reply_trait_impl = frame_reply_trait_impl(&module, with_send);
-    let incoming_impl = incoming_message_accessors(claims_headers);
-    let dispatch_fns = dispatcher_fns(service);
+    let incoming_impl = incoming_message_accessors(claims_headers, true);
+    let dispatch_fns = dispatcher_fns(service, true);
     let codec_fns = frame_codec_fns();
     let answer_doc = format!(
         "Answers one text frame on this `{contract}`'s behalf: a request naming this service is \
@@ -86,6 +87,7 @@ fn dispatcher_macro(
                 #service_const
 
                 #frame_type
+                #head_type
                 #reply_struct_type
                 #incoming_type
                 #reply_trait_type
@@ -168,7 +170,7 @@ fn frame_codec_type(side: Side, non_exhaustive: bool) -> TokenStream {
                 Reply {
                     id: ::std::string::String,
                     service: ::std::string::String,
-                    envelope: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+                    headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
                 },
                 /// A liveness probe this side answers with a pong.
                 Ping,
@@ -181,28 +183,104 @@ fn frame_codec_type(side: Side, non_exhaustive: bool) -> TokenStream {
     }
 }
 
+/// `FrameHead`, the labels `Frame::decode` routes a frame by.
+fn frame_head_type(side: Side) -> TokenStream {
+    let operation = matches!(side, Side::Dispatcher)
+        .then(|| quote! { operation: ::core::option::Option<::std::string::String>, });
+    let own_keys = match side {
+        Side::Dispatcher => quote! {
+            #[serde(default, rename = "payload")]
+            _payload: ::serde::de::IgnoredAny,
+        },
+        Side::Client => quote! {
+            #[serde(default, rename = "error")]
+            _error: ::serde::de::IgnoredAny,
+            #[serde(default, rename = "ok")]
+            _ok: ::serde::de::IgnoredAny,
+            #[serde(default, rename = "value")]
+            _value: ::serde::de::IgnoredAny,
+        },
+    };
+    quote! {
+        /// The labels a frame is routed by, and the frame's other keys, named so that one there
+        /// twice is refused. `headers` stays untyped: which operation its entries belong to is
+        /// not known here.
+        #[derive(::serde::Deserialize)]
+        struct FrameHead {
+            #own_keys
+            headers: ::core::option::Option<::serde_json::Value>,
+            id: ::core::option::Option<::std::string::String>,
+            kind: ::core::option::Option<::std::string::String>,
+            #operation
+            service: ::core::option::Option<::std::string::String>,
+        }
+    }
+}
+
+/// `reads_whole`, asked of a JSON text that `IgnoredAny` read past.
+pub(super) fn whole_reader() -> TokenStream {
+    quote! {
+        /// Whether serde reads every number and every string of `text`, which is JSON.
+        /// `IgnoredAny` reads past a number beyond an `f64` and past half a surrogate pair.
+        fn reads_whole(text: &str) -> bool {
+            let mut rest = text;
+            while let ::core::option::Option::Some(at) = rest.find(|held: char| held == '"' || held == '-' || held.is_ascii_digit()) {
+                let token = &rest[at..];
+                let mut escaped = false;
+                let length = if token.starts_with('"') {
+                    token
+                        .char_indices()
+                        .skip(1)
+                        .find(|&(_, held)| {
+                            let closes = held == '"' && !escaped;
+                            escaped = held == '\\' && !escaped;
+                            closes
+                        })
+                        .map_or(token.len(), |(end, _)| end + 1)
+                } else {
+                    token
+                        .find(|held: char| !matches!(held, '0'..='9' | '+' | '-' | '.' | 'E' | 'e'))
+                        .unwrap_or(token.len())
+                };
+                let (held, after) = token.split_at(length);
+                let read = if held.starts_with('"') {
+                    !held.contains("\\u") || ::serde_json::from_str::<::std::string::String>(held).is_ok()
+                } else {
+                    ::serde_json::from_str::<::serde_json::Number>(held).is_ok()
+                };
+                if !read {
+                    return false;
+                }
+                rest = after;
+            }
+            true
+        }
+    }
+}
+
 /// `Frame::decode`, the one reader every frame kind above is read through.
 fn frame_codec_impl(side: Side) -> TokenStream {
     let arms = match side {
         Side::Dispatcher => quote! {
-            let read_message = |on: &::serde_json::Map<::std::string::String, ::serde_json::Value>| -> ::core::result::Result<IncomingMessage, ::std::string::String> {
-                let payload = on.get("payload").cloned().unwrap_or(::serde_json::Value::Null);
+            let kind = named(head.kind, "kind")?;
+            let read_message = |operation: ::core::option::Option<::std::string::String>,
+                                headers: ::core::option::Option<::serde_json::Value>|
+             -> ::core::result::Result<IncomingMessage, ::std::string::String> {
                 ::core::result::Result::Ok(IncomingMessage::new(
-                    string_of(on, "operation")?,
-                    ::serde_json::to_vec(&payload)
-                        .map_err(|unrepresentable| unrepresentable.to_string())?,
-                    headers_of(on),
+                    named(operation, "operation")?,
+                    text.as_bytes().to_vec(),
+                    headers_of(headers),
                 ))
             };
-            match string_of(&frame, "kind")?.as_str() {
+            match kind.as_str() {
                 "request" => ::core::result::Result::Ok(Frame::Request {
-                    id: string_of(&frame, "id")?,
-                    service: string_of(&frame, "service")?,
-                    message: read_message(&frame)?,
+                    id: named(head.id, "id")?,
+                    service: named(head.service, "service")?,
+                    message: read_message(head.operation, head.headers)?,
                 }),
                 "notify" => ::core::result::Result::Ok(Frame::Notify {
-                    service: string_of(&frame, "service")?,
-                    message: read_message(&frame)?,
+                    service: named(head.service, "service")?,
+                    message: read_message(head.operation, head.headers)?,
                 }),
                 "ping" => ::core::result::Result::Ok(Frame::Ping),
                 "reply" | "pong" => ::core::result::Result::Ok(Frame::Ignored),
@@ -210,18 +288,12 @@ fn frame_codec_impl(side: Side) -> TokenStream {
             }
         },
         Side::Client => quote! {
-            match string_of(&frame, "kind")?.as_str() {
-                "reply" => {
-                    let mut envelope = frame.clone();
-                    for key in ["kind", "id", "service"] {
-                        envelope.remove(key);
-                    }
-                    ::core::result::Result::Ok(Frame::Reply {
-                        id: string_of(&frame, "id")?,
-                        service: string_of(&frame, "service")?,
-                        envelope,
-                    })
-                }
+            match named(head.kind, "kind")?.as_str() {
+                "reply" => ::core::result::Result::Ok(Frame::Reply {
+                    id: named(head.id, "id")?,
+                    service: named(head.service, "service")?,
+                    headers: headers_of(head.headers),
+                }),
                 "ping" => ::core::result::Result::Ok(Frame::Ping),
                 "pong" => ::core::result::Result::Ok(Frame::Pong),
                 "request" | "notify" => ::core::result::Result::Ok(Frame::Ignored),
@@ -231,19 +303,34 @@ fn frame_codec_impl(side: Side) -> TokenStream {
     };
     quote! {
         impl Frame {
-            /// Reads one frame off the wire. Text that is not JSON, is not a JSON object, or
-            /// names no `kind` this transport recognises, is refused, naming why. A frame naming
-            /// a `kind` the other side reads decodes to `Frame::Ignored` instead.
+            /// Reads one frame off the wire. Text that is not JSON, is not a JSON object, names no
+            /// `kind` this transport recognises, or holds a label twice or one that is no text, is
+            /// refused, naming why. A frame naming a `kind` the other side reads decodes to
+            /// `Frame::Ignored` instead.
             ///
             /// # Errors
             ///
             /// The text of why `text` did not read as a frame.
             pub fn decode(text: &str) -> ::core::result::Result<Frame, ::std::string::String> {
-                let parsed: ::serde_json::Value = ::serde_json::from_str(text)
-                    .map_err(|refused| format!("not JSON: {refused}"))?;
-                let ::serde_json::Value::Object(frame) = parsed else {
-                    return ::core::result::Result::Err("frame is not an object".to_owned());
-                };
+                // serde reads a struct out of an array too, which is no frame.
+                if !text.trim_start().starts_with('{') {
+                    return ::core::result::Result::Err(match ::serde_json::from_str::<::serde::de::IgnoredAny>(text) {
+                        ::core::result::Result::Ok(_) => "frame is not an object".to_owned(),
+                        ::core::result::Result::Err(refused) => format!("not JSON: {refused}"),
+                    });
+                }
+                let head: FrameHead = ::serde_json::from_str(text).map_err(|refused| {
+                    if refused.is_data() {
+                        format!("not a frame: {refused}")
+                    } else {
+                        format!("not JSON: {refused}")
+                    }
+                })?;
+                if !reads_whole(text) {
+                    return ::core::result::Result::Err(
+                        "not JSON: it holds a number beyond an `f64`, or half a surrogate pair".to_owned(),
+                    );
+                }
                 #arms
             }
         }
@@ -253,21 +340,21 @@ fn frame_codec_impl(side: Side) -> TokenStream {
 /// `pong_frame`, emitted on both sides, and the private helpers `Frame::decode` and
 /// `FrameReply::write` read a frame's fields and its headers through.
 fn frame_codec_fns() -> TokenStream {
+    let whole_reader = whole_reader();
     quote! {
+        #whole_reader
+
         /// The text frame a liveness probe is answered with.
         pub fn pong_frame() -> ::std::string::String {
             ::serde_json::json!({ "kind": "pong" }).to_string()
         }
 
         /// One required string key off a frame, or `Err` naming it.
-        fn string_of(
-            frame: &::serde_json::Map<::std::string::String, ::serde_json::Value>,
+        fn named(
+            read: ::core::option::Option<::std::string::String>,
             key: &str,
         ) -> ::core::result::Result<::std::string::String, ::std::string::String> {
-            match frame.get(key) {
-                ::core::option::Option::Some(::serde_json::Value::String(read)) => ::core::result::Result::Ok(read.clone()),
-                _ => ::core::result::Result::Err(format!("frame carries no string `{key}`")),
-            }
+            read.ok_or_else(|| format!("frame carries no string `{key}`"))
         }
 
         /// The headers a frame carried beside its payload, read into the `(name, text)` pairs
@@ -275,14 +362,14 @@ fn frame_codec_fns() -> TokenStream {
         /// which is what lets it decode into whatever type a binding declared. `headers_table` is
         /// the inverse.
         fn headers_of(
-            frame: &::serde_json::Map<::std::string::String, ::serde_json::Value>,
+            headers: ::core::option::Option<::serde_json::Value>,
         ) -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
-            let ::core::option::Option::Some(::serde_json::Value::Object(headers)) = frame.get("headers") else {
+            let ::core::option::Option::Some(::serde_json::Value::Object(headers)) = headers else {
                 return ::std::vec::Vec::new();
             };
             headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.to_string()))
+                .into_iter()
+                .map(|(name, value)| (name, value.to_string()))
                 .collect()
         }
 
@@ -306,25 +393,55 @@ fn frame_codec_fns() -> TokenStream {
 }
 
 /// `FrameReply`, the one type a request frame is answered through.
-fn frame_reply_type() -> TokenStream {
+fn frame_reply_type(module: &Ident) -> TokenStream {
     quote! {
         /// The `Reply` a request frame is answered through: renders the reply frame the adapter
         /// sends, and the empty success a `request` naming a one-way operation is left unwritten.
         pub struct FrameReply {
+            faulted: ::std::sync::Mutex<::core::option::Option<$crate::#module::ServiceFault>>,
             id: ::std::string::String,
             written: ::std::sync::Mutex<::core::option::Option<::std::string::String>>,
+        }
+
+        /// The reply frame as it is written, the answer in it borrowed.
+        #[derive(::serde::Serialize)]
+        struct ReplyFrame<'reply, T, E> {
+            #[serde(skip_serializing_if = "::core::option::Option::is_none")]
+            error: ::core::option::Option<&'reply E>,
+            #[serde(skip_serializing_if = "::core::option::Option::is_none")]
+            headers: ::core::option::Option<::serde_json::Value>,
+            id: &'reply str,
+            kind: &'reply str,
+            ok: bool,
+            service: &'reply str,
+            #[serde(skip_serializing_if = "::core::option::Option::is_none")]
+            value: ::core::option::Option<&'reply T>,
         }
     }
 }
 
-/// `FrameReply`'s own inherent methods: `into_text`, `new` and the private `write` both other
-/// methods settle through, in that alphabetical order.
-fn frame_reply_impl() -> TokenStream {
+/// `FrameReply`'s own inherent methods: `faulted`, `into_text`, `new` and the private `write` an
+/// outcome and a fault are both framed through, in that alphabetical order. `into_text` frames the
+/// fault out of `faulted`, so a consumer that never asks for it still uses the method.
+fn frame_reply_impl(module: &Ident) -> TokenStream {
     quote! {
         impl FrameReply {
+            /// The fault the request was answered with, or `None` where it was answered with a
+            /// success or a declared error, or not at all. Asked before `into_text`, which
+            /// consumes the reply.
+            pub fn faulted(&self) -> ::core::option::Option<$crate::#module::ServiceFault> {
+                self.faulted.lock().unwrap().clone()
+            }
+
             /// The reply frame, or the empty success a `request` naming a one-way operation is
             /// answered with — a requester is never left waiting on a reply that never comes.
             pub fn into_text(self) -> ::std::string::String {
+                if let ::core::option::Option::Some(fault) = self.faulted() {
+                    self.write::<(), _>(
+                        &::core::result::Result::Err(::serde_json::json!({ "isServiceFault": true, "fault": fault })),
+                        ::std::vec::Vec::new(),
+                    );
+                }
                 self.written.into_inner().unwrap().unwrap_or_else(|| {
                     ::serde_json::json!({
                         "kind": "reply",
@@ -339,63 +456,61 @@ fn frame_reply_impl() -> TokenStream {
 
             pub fn new(id: &str) -> Self {
                 Self {
+                    faulted: ::std::sync::Mutex::new(::core::option::Option::None),
                     id: id.to_owned(),
                     written: ::std::sync::Mutex::new(::core::option::Option::None),
                 }
             }
 
-            /// Merges `kind`, `id`, `service` and, where the arm wrote any, `headers`, into the
-            /// answer's own top-level keys, and records the result for `into_text` to return.
-            ///
-            /// An arm answers only with `Answered` or the fault literal, both objects, so
-            /// `answered` is always one; a value that somehow was not still becomes a reply,
-            /// carried under `value` rather than merged.
-            fn write(&self, answered: ::serde_json::Value, headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>) {
-                let mut envelope = match answered {
-                    ::serde_json::Value::Object(carried) => carried,
-                    other => {
-                        let mut wrapped = ::serde_json::Map::new();
-                        wrapped.insert("value".to_owned(), other);
-                        wrapped
+            /// Writes the reply frame for `into_text` to return.
+            fn write<T, E>(
+                &self,
+                outcome: &::core::result::Result<T, E>,
+                headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
+            )
+            where
+                T: ::serde::Serialize,
+                E: ::serde::Serialize,
+            {
+                match ::serde_json::to_string(&ReplyFrame {
+                    error: outcome.as_ref().err(),
+                    headers: headers_table(headers),
+                    id: &self.id,
+                    kind: "reply",
+                    ok: outcome.is_ok(),
+                    service: SERVICE,
+                    value: outcome.as_ref().ok(),
+                }) {
+                    ::core::result::Result::Ok(text) => {
+                        *self.written.lock().unwrap() = ::core::option::Option::Some(text);
                     }
-                };
-                envelope.insert("kind".to_owned(), ::serde_json::Value::String("reply".to_owned()));
-                envelope.insert("id".to_owned(), ::serde_json::Value::String(self.id.clone()));
-                envelope.insert(
-                    "service".to_owned(),
-                    ::serde_json::Value::String(SERVICE.to_owned()),
-                );
-                if let ::core::option::Option::Some(table) = headers_table(headers) {
-                    envelope.insert("headers".to_owned(), table);
+                    ::core::result::Result::Err(unserializable) => ::tracing::error!(
+                        error = %unserializable,
+                        "an answer would not serialize; the caller is left without a reply",
+                    ),
                 }
-                *self.written.lock().unwrap() = ::core::option::Option::Some(::serde_json::Value::Object(envelope).to_string());
             }
         }
     }
 }
 
 /// `impl Reply for FrameReply`: `fault` always, and `send` only where the service declares a
-/// reply-shaped operation — alphabetical where both are present. Both write to `self.written`
+/// reply-shaped operation — alphabetical where both are present. Both settle the reply
 /// synchronously and awake nothing — a `Future` this trait needs only for the seam every
 /// transport's `Reply` shares, not for any wait `FrameReply` itself has to do.
 fn frame_reply_trait_impl(module: &Ident, with_send: bool) -> TokenStream {
     let send = with_send.then(|| {
         quote! {
-            fn send<T>(
+            fn send<T, E>(
                 &self,
-                value: T,
+                outcome: ::core::result::Result<T, E>,
                 headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
             ) -> impl ::core::future::Future<Output = ()> + ::core::marker::Send
             where
                 T: ::serde::Serialize + ::core::marker::Send,
+                E: ::serde::Serialize + ::core::marker::Send,
             {
-                match ::serde_json::to_value(&value) {
-                    ::core::result::Result::Ok(answered) => self.write(answered, headers),
-                    ::core::result::Result::Err(unserializable) => ::tracing::error!(
-                        error = %unserializable,
-                        "an answer would not serialize; the caller is left without a reply",
-                    ),
-                }
+                self.write(&outcome, headers);
                 ::core::future::ready(())
             }
         }
@@ -406,13 +521,7 @@ fn frame_reply_trait_impl(module: &Ident, with_send: bool) -> TokenStream {
                 &self,
                 fault: $crate::#module::ServiceFault,
             ) -> impl ::core::future::Future<Output = ()> + ::core::marker::Send {
-                self.write(
-                    ::serde_json::json!({
-                        "ok": false,
-                        "error": { "isServiceFault": true, "fault": fault },
-                    }),
-                    ::std::vec::Vec::new(),
-                );
+                *self.faulted.lock().unwrap() = ::core::option::Option::Some(fault);
                 ::core::future::ready(())
             }
 
@@ -483,6 +592,8 @@ fn client_macro(service: &ServiceDef, transport: Transport, non_exhaustive: bool
     let service_const = frame_codec_const(&contract.to_string());
     let seam = transport_trait(contract);
     let frame_type = frame_codec_type(Side::Client, non_exhaustive);
+    let head_type = frame_head_type(Side::Client);
+    let call_type = call_frame_type();
     let frame_impl = frame_codec_impl(Side::Client);
     let send_type = send_frame_type();
     let writer_type = frame_writer_type();
@@ -518,6 +629,8 @@ fn client_macro(service: &ServiceDef, transport: Transport, non_exhaustive: bool
                 #seam
                 #mirror
                 #frame_type
+                #head_type
+                #call_type
                 #send_type
                 #writer_type
                 #session_types
@@ -759,13 +872,12 @@ fn frame_session_impl() -> TokenStream {
                     ::core::result::Result::Ok(Frame::Reply {
                         id,
                         service,
-                        envelope,
+                        headers,
                     }) if service == SERVICE => {
                         let ::core::option::Option::Some(slot) = self.inner.pending.lock().unwrap().remove(&id) else {
                             return;
                         };
-                        let headers = headers_of(&envelope);
-                        let encoded = ::serde_json::to_vec(&envelope).unwrap_or_default();
+                        let encoded = text.as_bytes().to_vec();
                         let mut slot = slot.lock().unwrap();
                         slot.answer = ::core::option::Option::Some(::core::result::Result::Ok((encoded, headers)));
                         if let ::core::option::Option::Some(waker) = slot.waker.take() {
@@ -851,6 +963,24 @@ fn frame_session_transport_impl() -> TokenStream {
     }
 }
 
+/// `CallFrame`, what `encoded_frame` writes.
+fn call_frame_type() -> TokenStream {
+    quote! {
+        /// A request or a notify frame as it is written, the message in it borrowed.
+        #[derive(::serde::Serialize)]
+        struct CallFrame<'call, T> {
+            #[serde(skip_serializing_if = "::core::option::Option::is_none")]
+            headers: ::core::option::Option<::serde_json::Value>,
+            #[serde(skip_serializing_if = "::core::option::Option::is_none")]
+            id: ::core::option::Option<&'call str>,
+            kind: &'call str,
+            operation: &'call str,
+            payload: &'call T,
+            service: &'call str,
+        }
+    }
+}
+
 /// `ping_frame`, `request_frame`, `notify_frame` and the private helper both build a frame
 /// through. `ping_frame` is the client's alone to call — a dispatcher answers a ping, it never
 /// originates one.
@@ -909,26 +1039,15 @@ fn frame_encoders() -> TokenStream {
         where
             T: ::serde::Serialize,
         {
-            let payload = ::serde_json::to_value(payload)
-                .map_err(|unrepresentable| unrepresentable.to_string())?;
-            let mut frame = ::serde_json::Map::new();
-            frame.insert("kind".to_owned(), ::serde_json::Value::String(kind.to_owned()));
-            if let ::core::option::Option::Some(id) = id {
-                frame.insert("id".to_owned(), ::serde_json::Value::String(id.to_owned()));
-            }
-            frame.insert(
-                "service".to_owned(),
-                ::serde_json::Value::String(SERVICE.to_owned()),
-            );
-            frame.insert(
-                "operation".to_owned(),
-                ::serde_json::Value::String(operation.to_owned()),
-            );
-            frame.insert("payload".to_owned(), payload);
-            if let ::core::option::Option::Some(table) = headers_table(headers) {
-                frame.insert("headers".to_owned(), table);
-            }
-            ::core::result::Result::Ok(::serde_json::Value::Object(frame).to_string())
+            ::serde_json::to_string(&CallFrame {
+                headers: headers_table(headers),
+                id,
+                kind,
+                operation,
+                payload,
+                service: SERVICE,
+            })
+            .map_err(|unrepresentable| unrepresentable.to_string())
         }
     }
 }

@@ -81,11 +81,15 @@ impl amqp_transport::Reply for ProbeTransport {
         self.record(fault.to_string());
     }
 
-    async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
-        self.record(serde_json::to_string(&value).unwrap());
+        self.record(match outcome {
+            Ok(value) => format!("Ok {}", serde_json::to_string(&value).unwrap()),
+            Err(declared) => format!("Err {}", serde_json::to_string(&declared).unwrap()),
+        });
     }
 }
 
@@ -94,10 +98,12 @@ impl billing_amqp_transport::Reply for ProbeTransport {
         self.record(fault.to_string());
     }
 
-    async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = billing_service_schema::Answered::answering(outcome);
         self.record(serde_json::to_string(&value).unwrap());
     }
 }
@@ -175,18 +181,41 @@ fn a_one_way_operation_runs_and_leaves_the_handle_it_was_given_untouched() {
 }
 
 #[test]
-fn a_reply_is_handed_the_value_and_the_transport_serializes_it() {
+fn a_reply_is_handed_the_outcome_and_the_transport_serializes_it() {
     use amqp_transport::Reply as _;
 
     let service = ProbeBackEnd::new(12);
     let transport = ProbeTransport::new();
     let ctx = "probe".to_owned();
-    let answered = poll_once(service.sweep(&ctx)).unwrap().unwrap();
+    let answered = poll_once(service.sweep(&ctx)).unwrap();
     poll_once(transport.send(answered, Vec::new())).unwrap();
     assert_eq!(
         transport.settled(),
-        vec![r#"{"swept":12}"#.to_owned()],
-        "the encoding sits behind the trait, so `send` takes the value rather than a buffer"
+        vec![r#"Ok {"swept":12}"#.to_owned()],
+        "the encoding sits behind the trait, so `send` takes the outcome rather than a buffer"
+    );
+}
+
+/// A context `sweep` refuses is empty, and any other is answered.
+#[test]
+fn dispatch_hands_a_reply_the_success_as_ok_and_the_declared_error_as_err() {
+    let service = ProbeBackEnd::new(12);
+    let transport = ProbeTransport::new();
+    for ctx in ["probe".to_owned(), String::new()] {
+        poll_once(amqp_transport::dispatch(
+            &service,
+            &ctx,
+            &amqp_transport::IncomingMessage::new("sweep".to_owned(), b"{}".to_vec(), Vec::new()),
+            &transport,
+        ))
+        .unwrap();
+    }
+    assert_eq!(
+        transport.settled(),
+        vec![
+            r#"Ok {"swept":12}"#.to_owned(),
+            r#"Err {"errorCode":"db-error"}"#.to_owned()
+        ],
     );
 }
 
@@ -195,7 +224,7 @@ fn one_transport_serves_two_services_through_two_reply_handles() {
     let service = ProbeBackEnd::new(12);
     let transport = ProbeTransport::new();
     let ctx = "probe".to_owned();
-    let counted = poll_once(service.count(&ctx)).unwrap().unwrap();
+    let counted = poll_once(service.count(&ctx)).unwrap();
     poll_once(billing_amqp_transport::Reply::send(
         &transport,
         counted,
@@ -204,13 +233,16 @@ fn one_transport_serves_two_services_through_two_reply_handles() {
     .unwrap();
     poll_once(amqp_transport::Reply::send(
         &transport,
-        SweepReport { swept: 7 },
+        Ok::<_, SweepError>(SweepReport { swept: 7 }),
         Vec::new(),
     ))
     .unwrap();
     assert_eq!(
         transport.settled(),
-        vec![r#"{"swept":12}"#.to_owned(), r#"{"swept":7}"#.to_owned()],
+        vec![
+            r#"{"ok":true,"value":{"swept":12}}"#.to_owned(),
+            r#"Ok {"swept":7}"#.to_owned()
+        ],
         "each service's dispatcher declares its own `Reply`, so nothing is shared between the two"
     );
 }

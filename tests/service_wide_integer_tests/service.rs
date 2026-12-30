@@ -108,10 +108,12 @@ impl amqp_transport::Reply for AmqpCapture {
         *self.settled.lock().unwrap() = Some((serde_json::to_vec(&framed).unwrap(), Vec::new()));
     }
 
-    async fn send<T>(&self, value: T, headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, headers: Vec<(String, String)>)
     where
         T: Serialize + Send,
+        E: Serialize + Send,
     {
+        let value = ledger_service_schema::Answered::answering(outcome);
         ready(()).await;
         *self.settled.lock().unwrap() = Some((serde_json::to_vec(&value).unwrap(), headers));
     }

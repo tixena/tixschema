@@ -15,6 +15,7 @@ use core::pin::{Pin, pin};
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::{Context, Poll, Waker};
 use serde_json::{Value, json};
+use specimen_desk::dispatcher as specimen_mcp;
 use std::sync::Mutex;
 
 macro_rules! writes_to {
@@ -131,7 +132,8 @@ writes_to!(
     counsel_mcp,
     job_mcp,
     handbook_mcp,
-    shelf_mcp
+    shelf_mcp,
+    specimen_mcp
 );
 
 /// One call the dispatcher made on an HTTP stream.
@@ -225,7 +227,8 @@ streams_to!(
     counsel_mcp,
     job_mcp,
     handbook_mcp,
-    shelf_mcp
+    shelf_mcp,
+    specimen_mcp
 );
 
 struct Fed<Change> {

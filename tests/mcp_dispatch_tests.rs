@@ -178,6 +178,10 @@ mod listen_tests;
 mod client_tests;
 
 #[cfg(test)]
+#[path = "mcp_dispatch_tests/answer_text_tests.rs"]
+mod answer_text_tests;
+
+#[cfg(test)]
 #[path = "mcp_dispatch_tests/elicitation_tests.rs"]
 mod elicitation_tests;
 

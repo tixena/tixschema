@@ -1032,10 +1032,12 @@ impl amqp_transport::Reply for Capture {
             .push(serde_json::to_vec(&fault).unwrap());
     }
 
-    async fn send<T>(&self, value: T, _headers: Vec<(String, String)>)
+    async fn send<T, E>(&self, outcome: Result<T, E>, _headers: Vec<(String, String)>)
     where
         T: serde::Serialize + Send,
+        E: serde::Serialize + Send,
     {
+        let value = probe_service_schema::Answered::answering(outcome);
         ready(()).await;
         self.answered
             .lock()

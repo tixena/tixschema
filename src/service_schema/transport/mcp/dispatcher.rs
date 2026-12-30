@@ -15,7 +15,7 @@ use crate::service_schema::transport::amqp_rpc::{
     call_arguments, declares_a_reply, panic_guard, placement_doc, refusal_reader, refusal_type,
 };
 use crate::service_schema::transport::{Transport, dispatcher_macro_ident};
-use proc_macro2::TokenStream;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use syn::Ident;
 
@@ -48,7 +48,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
     let endpoint_fns = endpoint_fns(grouped, sourced);
     let held = Resourced::of(service);
     let catalog = catalog(service, &schema, &held, skills::any(service));
-    let route = route(service, &module, &schema, contract, &held);
+    let (formatter, route) = route(service, &module, &schema, contract, &held);
     let listing = resources::listing_fns();
     let protocol = protocol();
     let answers = answers();
@@ -91,6 +91,7 @@ pub(super) fn macro_tokens(service: &ServiceDef, transport: Transport) -> TokenS
                 #grouping_memory
                 #writer_types
                 #listen_types
+                #formatter
                 #catalog
                 #route
                 #endpoint_fns
@@ -171,13 +172,15 @@ fn tool_scopes(service: &ServiceDef) -> TokenStream {
     quote! { "toolScopes": { #(#tools),* }, }
 }
 
+/// The formatter a tool's value is written through, where `route` writes one, and the functions:
+/// `route` and every helper it calls.
 fn route(
     service: &ServiceDef,
     module: &Ident,
     schema: &Ident,
     contract: &Ident,
     held: &Resourced<'_>,
-) -> TokenStream {
+) -> (Option<TokenStream>, TokenStream) {
     let tools: Vec<&OperationDef> = service
         .operations
         .iter()
@@ -197,9 +200,6 @@ fn route(
                 .collect(),
         )
     };
-    let replies = declares_a_reply(service)
-        .then(|| replying_helpers(module))
-        .into_iter();
     let tool_results = (!tools.is_empty() || !service.groups.is_empty() || service.skill_source)
         .then(|| tool_results(module));
     let walks = mismatches::helpers(
@@ -240,9 +240,7 @@ fn route(
     let getting = prompts::get_arm(service, module);
     let listing = resources::list_arm(held, module);
     let completing = resources::complete_arm(held, service, module);
-    quote! {
-        #guard
-        #(#replies)*
+    let routed = quote! {
         #tool_results
         #walks
         #asking
@@ -256,7 +254,8 @@ fn route(
         /// page of `resources/list`, its own skills of `skills/list`, `skills/get` and
         /// `completion/complete`. `None` for a request it does not own,
         /// otherwise the `result` object of the answer (`Ok`) or its JSON-RPC `error` object
-        /// (`Err`).
+        /// (`Err`). The value a tool answered is text in its `result`, which the endpoint writes
+        /// into `content` and `structuredContent`.
         pub async fn route<Svc, Ctx>(
             method: &str,
             params: &::serde_json::Value,
@@ -279,7 +278,42 @@ fn route(
                 _ => ::core::option::Option::None,
             }
         }
-    }
+    };
+    let replies = declares_a_reply(service).then(|| replying_helpers(module, &routed));
+    let formatter = calls(&routed, "written").then(as_value_formatter);
+    let functions = quote! {
+        #guard
+        #replies
+        #routed
+    };
+    (formatter, functions)
+}
+
+/// Whether `tokens` hold a call of the emitted function `helper`, at any depth. A helper no emitted
+/// code calls is dead code in the invoking crate.
+fn calls(tokens: &TokenStream, helper: &str) -> bool {
+    let mut named = false;
+    let mut method = false;
+    tokens.clone().into_iter().any(|token| {
+        let called = named;
+        named = false;
+        match token {
+            TokenTree::Group(group) => {
+                (called && group.delimiter() == Delimiter::Parenthesis)
+                    || calls(&group.stream(), helper)
+            }
+            TokenTree::Ident(ident) => {
+                named = !method && ident == helper;
+                method = false;
+                false
+            }
+            TokenTree::Punct(punct) => {
+                method = punct.as_char() == '.';
+                false
+            }
+            TokenTree::Literal(_literal) => false,
+        }
+    })
 }
 
 /// Whether the module writes `base64_encoded`: a resource, a skill or a content block answers
@@ -325,9 +359,13 @@ fn tool_results(module: &Ident) -> TokenStream {
     }
 }
 
-/// What only an operation that answers writes: a JSON-RPC internal error and the encoding of a
-/// value, both ending in the `handler-panic` fault.
-fn replying_helpers(module: &Ident) -> TokenStream {
+/// What only an operation that answers writes: a JSON-RPC internal error, ending in the
+/// `handler-panic` fault, and each writer of a value that `routed` calls.
+fn replying_helpers(module: &Ident, routed: &TokenStream) -> TokenStream {
+    let written = calls(routed, "written").then(written_fns);
+    let joined = calls(routed, "joined").then(joined_fn);
+    let completed_with = calls(routed, "completed_with").then(completed_with_fn);
+    let encoded = calls(routed, "encoded").then(encoded_fn);
     quote! {
         /// The JSON-RPC `-32603` error of a handler that came apart.
         fn internal_error(tool: &str, detail: &str) -> ::serde_json::Value {
@@ -341,6 +379,16 @@ fn replying_helpers(module: &Ident) -> TokenStream {
             })
         }
 
+        #written
+        #joined
+        #completed_with
+        #encoded
+    }
+}
+
+/// `encoded`, for an answer that is read or changed as a `Value` before it is written.
+fn encoded_fn() -> TokenStream {
+    quote! {
         /// A value written as JSON, or the error of the call that could not write it.
         fn encoded<T>(tool: &str, value: &T) -> ::core::result::Result<::serde_json::Value, ::serde_json::Value>
         where
@@ -349,6 +397,242 @@ fn replying_helpers(module: &Ident) -> TokenStream {
             ::serde_json::to_value(value).map_err(|rejected| {
                 internal_error(tool, &format!("the answer would not serialize: {rejected}"))
             })
+        }
+    }
+}
+
+/// `completed_with`, for a tool that answers a structured value.
+fn completed_with_fn() -> TokenStream {
+    quote! {
+        /// The result of a tool call whose structured value is `text` already. `response_text`
+        /// writes `text` in both places it goes, so nothing holds it twice before that.
+        fn completed_with(text: ::std::string::String) -> ::serde_json::Value {
+            let mut result = ::serde_json::json!({ "isError": false, "resultType": "complete" });
+            result[WRITTEN_KEY] = ::serde_json::Value::String(text);
+            result
+        }
+    }
+}
+
+/// `joined`, for an outcome that crosses as its value with the headers beside it.
+fn joined_fn() -> TokenStream {
+    quote! {
+        /// The object of `members`, each already text, in key order.
+        fn joined(mut members: ::std::vec::Vec<(&str, ::std::string::String)>) -> ::std::string::String {
+            members.sort_by(|one, other| one.0.cmp(other.0));
+            let mut text = ::std::string::String::from("{");
+            for (at, (key, value)) in members.into_iter().enumerate() {
+                if at > 0 {
+                    text.push(',');
+                }
+                text.push_str(&::serde_json::Value::String(key.to_owned()).to_string());
+                text.push(':');
+                text.push_str(&value);
+            }
+            text.push('}');
+            text
+        }
+    }
+}
+
+/// `written`, the text `canonical` answers for a value, made with no `Value` of it: serde's own
+/// text first, then the members of each object put in key order.
+fn written_fns() -> TokenStream {
+    let ordering = key_order_fns();
+    quote! {
+        /// `value` as `canonical` writes it, from its own type and with no `Value` of it, or the
+        /// error of the call that could not write it.
+        fn written<T>(tool: &str, value: &T) -> ::core::result::Result<::std::string::String, ::serde_json::Value>
+        where
+            T: ::serde::Serialize,
+        {
+            let mut declared = ::std::vec::Vec::new();
+            ::serde::Serialize::serialize(
+                value,
+                &mut ::serde_json::Serializer::with_formatter(&mut declared, AsValue { in_key: false }),
+            )
+            .map_err(|rejected| rejected.to_string())
+            .and_then(|()| ::std::string::String::from_utf8(declared).map_err(|rejected| rejected.to_string()))
+            .map(|declared| {
+                let mut text = ::std::string::String::with_capacity(declared.len());
+                write_in_key_order(&declared, &mut text);
+                text
+            })
+            .map_err(|detail| internal_error(tool, &format!("the answer would not serialize: {detail}")))
+        }
+
+        #ordering
+    }
+}
+
+/// `AsValue`, the formatter `written` writes a value through. It writes every method of the trait,
+/// each but three passed on as it is, so that no method is left to its default.
+fn as_value_formatter() -> TokenStream {
+    let widened = quote! {
+        if !self.in_key {
+            return ::std::io::Write::write_all(writer, ::serde_json::Value::from(value).to_string().as_bytes());
+        }
+    };
+    let methods = [
+        formatter_method("begin_array", None, None),
+        formatter_method("begin_array_value", Some(("first", quote! { bool })), None),
+        formatter_method("begin_object", None, None),
+        formatter_method(
+            "begin_object_key",
+            Some(("first", quote! { bool })),
+            Some(&quote! { self.in_key = true; }),
+        ),
+        formatter_method("begin_object_value", None, None),
+        formatter_method("begin_string", None, None),
+        formatter_method("end_array", None, None),
+        formatter_method("end_array_value", None, None),
+        formatter_method("end_object", None, None),
+        formatter_method(
+            "end_object_key",
+            None,
+            Some(&quote! { self.in_key = false; }),
+        ),
+        formatter_method("end_object_value", None, None),
+        formatter_method("end_string", None, None),
+        formatter_method("write_bool", Some(("value", quote! { bool })), None),
+        formatter_method("write_byte_array", Some(("value", quote! { &[u8] })), None),
+        formatter_method(
+            "write_char_escape",
+            Some(("char_escape", quote! { ::serde_json::ser::CharEscape })),
+            None,
+        ),
+        formatter_method("write_f32", Some(("value", quote! { f32 })), Some(&widened)),
+        formatter_method("write_f64", Some(("value", quote! { f64 })), None),
+        formatter_method("write_i128", Some(("value", quote! { i128 })), None),
+        formatter_method("write_i16", Some(("value", quote! { i16 })), None),
+        formatter_method("write_i32", Some(("value", quote! { i32 })), None),
+        formatter_method("write_i64", Some(("value", quote! { i64 })), None),
+        formatter_method("write_i8", Some(("value", quote! { i8 })), None),
+        formatter_method("write_null", None, None),
+        formatter_method("write_number_str", Some(("value", quote! { &str })), None),
+        formatter_method(
+            "write_raw_fragment",
+            Some(("fragment", quote! { &str })),
+            None,
+        ),
+        formatter_method(
+            "write_string_fragment",
+            Some(("fragment", quote! { &str })),
+            None,
+        ),
+        formatter_method("write_u128", Some(("value", quote! { u128 })), None),
+        formatter_method("write_u16", Some(("value", quote! { u16 })), None),
+        formatter_method("write_u32", Some(("value", quote! { u32 })), None),
+        formatter_method("write_u64", Some(("value", quote! { u64 })), None),
+        formatter_method("write_u8", Some(("value", quote! { u8 })), None),
+    ];
+    quote! {
+        /// Writes each number as a `Value` holds it. An `f32` is held as the `f64` it widens to,
+        /// except as a key, which is text already.
+        struct AsValue {
+            in_key: bool,
+        }
+
+        impl ::serde_json::ser::Formatter for AsValue {
+            #(#methods)*
+        }
+    }
+}
+
+/// One method of `AsValue`: `first`, and then what the compact formatter writes for it.
+fn formatter_method(
+    name: &str,
+    argument: Option<(&str, TokenStream)>,
+    first: Option<&TokenStream>,
+) -> TokenStream {
+    let method = format_ident!("{name}");
+    let (declared, passed) = argument
+        .map(|(spelled, ty)| {
+            let named = format_ident!("{spelled}");
+            (quote! { , #named: #ty }, quote! { , #named })
+        })
+        .unwrap_or_default();
+    quote! {
+        fn #method<W>(&mut self, writer: &mut W #declared) -> ::std::io::Result<()>
+        where
+            W: ?::core::marker::Sized + ::std::io::Write,
+        {
+            #first
+            ::serde_json::ser::Formatter::#method(&mut ::serde_json::ser::CompactFormatter, writer #passed)
+        }
+    }
+}
+
+/// `write_in_key_order` and what it splits the text through.
+fn key_order_fns() -> TokenStream {
+    quote! {
+        /// The value or the key compact JSON opens with, and the text after it. The value is empty
+        /// where the object or the list around it ends.
+        fn split_value(text: &str) -> (&str, &str) {
+            let mut depth = 0_usize;
+            let mut quoted = false;
+            let mut escaped = false;
+            for (at, byte) in text.bytes().enumerate() {
+                match byte {
+                    _ if escaped => escaped = false,
+                    b'\\' if quoted => escaped = true,
+                    b'"' => quoted = !quoted,
+                    _ if quoted => {}
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' | b',' | b':' if depth == 0 => return text.split_at(at),
+                    b'}' | b']' => depth -= 1,
+                    _ => {}
+                }
+            }
+            (text, "")
+        }
+
+        /// Copies compact JSON with the members of every object in key order. Of two members under
+        /// one key the last is kept, as a `Value` keeps it.
+        fn write_in_key_order(text: &str, into: &mut ::std::string::String) {
+            if let ::core::option::Option::Some(mut rest) = text.strip_prefix('{') {
+                let mut members: ::std::vec::Vec<(::std::string::String, &str, &str)> = ::std::vec::Vec::new();
+                loop {
+                    let (spelled, after) = split_value(rest);
+                    if spelled.is_empty() {
+                        break;
+                    }
+                    let (value, after) = split_value(after.strip_prefix(':').unwrap_or(after));
+                    members.push((::serde_json::from_str(spelled).unwrap_or_default(), spelled, value));
+                    rest = after.strip_prefix(',').unwrap_or(after);
+                }
+                members.sort_by(|one, other| one.0.cmp(&other.0));
+                into.push('{');
+                let mut separator = "";
+                let mut members = members.into_iter().peekable();
+                while let ::core::option::Option::Some((key, spelled, value)) = members.next() {
+                    if members.peek().is_some_and(|next| next.0 == key) {
+                        continue;
+                    }
+                    into.push_str(separator);
+                    separator = ",";
+                    into.push_str(spelled);
+                    into.push(':');
+                    write_in_key_order(value, into);
+                }
+                into.push('}');
+            } else if let ::core::option::Option::Some(mut rest) = text.strip_prefix('[') {
+                into.push('[');
+                let mut separator = "";
+                loop {
+                    let (value, after) = split_value(rest);
+                    if value.is_empty() {
+                        break;
+                    }
+                    into.push_str(separator);
+                    separator = ",";
+                    write_in_key_order(value, into);
+                    rest = after.strip_prefix(',').unwrap_or(after);
+                }
+                into.push(']');
+            } else {
+                into.push_str(text);
+            }
         }
     }
 }
@@ -506,15 +790,12 @@ fn carried_arm(carried: &Carried, tool: &str, is_error: bool) -> (TokenStream, T
             quote! {
                 ::core::option::Option::Some(::core::result::Result::Ok(completed(
                     ::core::option::Option::None,
-                    ::core::option::Option::Some(canonical(&#body)),
+                    ::core::option::Option::Some(#body),
                 )))
             }
         } else {
             quote! {
-                ::core::option::Option::Some(::core::result::Result::Ok(completed(
-                    ::core::option::Option::Some(#body),
-                    ::core::option::Option::None,
-                )))
+                ::core::option::Option::Some(::core::result::Result::Ok(completed_with(#body)))
             }
         }
     };
@@ -542,7 +823,7 @@ fn carried_arm(carried: &Carried, tool: &str, is_error: bool) -> (TokenStream, T
         return (
             quote! { #only },
             quote! {
-                match encoded(#tool, &#only) {
+                match written(#tool, &#only) {
                     ::core::result::Result::Ok(value) => #answer,
                     ::core::result::Result::Err(refused) => ::core::option::Option::Some(::core::result::Result::Err(refused)),
                 }
@@ -550,21 +831,21 @@ fn carried_arm(carried: &Carried, tool: &str, is_error: bool) -> (TokenStream, T
         );
     }
     let names = &carried.header_names;
-    let answer = finish(quote! { ::serde_json::Value::Object(members) });
+    let answer = finish(quote! { joined(members) });
     (
         quote! { (#(#values),* , #(#headers),*) },
         quote! {
             {
-                let mut members = ::serde_json::Map::new();
-                match encoded(#tool, #value_ref) {
-                    ::core::result::Result::Ok(value) => members.insert("value".to_owned(), value),
+                let mut members = ::std::vec::Vec::new();
+                match written(#tool, #value_ref) {
+                    ::core::result::Result::Ok(value) => members.push(("value", value)),
                     ::core::result::Result::Err(refused) => return ::core::option::Option::Some(::core::result::Result::Err(refused)),
                 };
                 #(
-                    match encoded(#tool, &#headers) {
+                    match written(#tool, &#headers) {
                         ::core::result::Result::Ok(value) => {
-                            if !value.is_null() {
-                                members.insert(#names.to_owned(), value);
+                            if value != "null" {
+                                members.push((#names, value));
                             }
                         }
                         ::core::result::Result::Err(refused) => return ::core::option::Option::Some(::core::result::Result::Err(refused)),
@@ -867,14 +1148,51 @@ fn answers() -> TokenStream {
             answered: ::core::result::Result<::serde_json::Value, ::serde_json::Value>,
             server: &McpServer<'_>,
         ) -> ::std::string::String {
-            canonical(&match answered {
-                ::core::result::Result::Ok(result) => ::serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": with_server_info(result, server),
-                }),
-                ::core::result::Result::Err(error) => failed(id, error),
-            })
+            let mut result = match answered {
+                ::core::result::Result::Ok(result) => with_server_info(result, server),
+                ::core::result::Result::Err(error) => return canonical(&failed(id, error)),
+            };
+            if let ::serde_json::Value::Object(members) = &mut result {
+                if let ::core::option::Option::Some(::serde_json::Value::String(structured)) = members.remove(WRITTEN_KEY) {
+                    return written_response(id, members, &structured);
+                }
+            }
+            canonical(&::serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+        }
+
+        /// What `response_text` writes for a tool that answered `structured`, the canonical text of
+        /// its value: the text goes into `content` as a string and into `structuredContent` as it
+        /// is, with the keys in the order `canonical` writes them.
+        fn written_response(
+            id: &::serde_json::Value,
+            members: &::serde_json::Map<::std::string::String, ::serde_json::Value>,
+            structured: &str,
+        ) -> ::std::string::String {
+            let mut keys: ::std::vec::Vec<&str> = members.keys().map(::std::string::String::as_str).collect();
+            keys.extend(["content", "structuredContent"]);
+            keys.sort_unstable();
+            let mut text = format!("{{\"id\":{},\"jsonrpc\":\"2.0\",\"result\":", canonical(id));
+            let mut separator = '{';
+            for key in keys {
+                text.push(separator);
+                separator = ',';
+                text.push_str(&::serde_json::Value::String(key.to_owned()).to_string());
+                text.push(':');
+                match key {
+                    "content" => {
+                        text.push_str("[{\"text\":");
+                        let mut quoted = text.into_bytes();
+                        // Writing a string to memory does not fail, and it writes UTF-8.
+                        let _written = ::serde_json::to_writer(&mut quoted, structured);
+                        text = ::std::string::String::from_utf8(quoted).unwrap_or_default();
+                        text.push_str(",\"type\":\"text\"}]");
+                    }
+                    "structuredContent" => text.push_str(structured),
+                    other => text.push_str(&canonical(&members[other])),
+                }
+            }
+            text.push_str("}}");
+            text
         }
 
         /// A name the caller's credentials decided makes a public result private, because another
@@ -2264,6 +2582,9 @@ fn constants(schema: &Ident, contract_name: &str, grouped: bool) -> TokenStream 
         const PROTOCOL_VERSION: &str = "2026-07-28";
         const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
         const SUBSCRIPTION_KEY: &str = "io.modelcontextprotocol/subscriptionId";
+        /// The key under which a tool's result holds the text of its structured value until
+        /// `response_text` writes it. No answer that leaves the server has it.
+        const WRITTEN_KEY: &str = "io.tixschema/written";
     }
 }
 

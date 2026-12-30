@@ -55,13 +55,13 @@
 //! carry a `headers: Vec<(String, String)>` beside the payload for exactly this — one JSON-encoded
 //! entry per `header_in` binding outbound, and `request`'s answer carries the reply's own headers
 //! back the same way. `IncomingMessage` carries the request leg's headers alongside its payload,
-//! and `Reply::send` carries the reply leg's headers alongside its value.
+//! and `Reply::send` carries the reply leg's headers alongside its outcome.
 //!
 //! An arm reads each `header_in` value off the incoming headers before calling the implementation
 //! — a value that will not decode as the bound argument's declared type is refused the same way an
 //! invalid payload is, naming the header rather than a payload field — and passes it as the extra
 //! argument the operation declared beside its message. A `header_out`-bound success type is a
-//! tuple; the arm sends the response alone as the value and writes every element after it into the
+//! tuple; the arm sends the response alone as the success and writes every element after it into the
 //! reply's headers, JSON-encoded. The client mirrors both directions: it encodes each `header_in`
 //! argument into `headers` before the call, and decodes `request`'s returned headers back into the
 //! tuple `header_out` declared. An operation naming no `http(...)` group carries an empty
@@ -437,7 +437,7 @@ fn reply_settled_block(
             match #called {
                 ::core::result::Result::Ok(answered) => {
                     reply
-                        .send($crate::#module::Answered::answering(answered), ::std::vec::Vec::new())
+                        .send(answered, ::std::vec::Vec::new())
                         .await
                 }
                 ::core::result::Result::Err(panicked) => {
@@ -481,14 +481,12 @@ fn reply_settled_block(
         match #called {
             ::core::result::Result::Ok(answered) => {
                 let mut headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)> = ::std::vec::Vec::new();
-                // Neither arm names the operation's success or error type, so
-                // `Answered::answering` below infers both from `answered` alone.
                 let answered = match answered {
                     #ok_arm
                     #err_arm
                 };
                 reply
-                    .send($crate::#module::Answered::answering(answered), headers)
+                    .send(answered, headers)
                     .await
             }
             ::core::result::Result::Err(panicked) => {
@@ -503,7 +501,9 @@ fn reply_settled_block(
 
 /// One arm: deserialize, validate, call behind the panic guard, record and answer. Every fault path
 /// names the wire name rather than what arrived, this arm being the one that answered to it.
-pub(super) fn arm(module: &Ident, operation: &OperationDef) -> TokenStream {
+/// `framed` says the message sits under the `payload` key of the bytes held, as a WebSocket frame
+/// carries it.
+pub(super) fn arm(module: &Ident, operation: &OperationDef, framed: bool) -> TokenStream {
     let wire = &operation.wire_name;
     let reader = message_reader_ident(operation);
     let validator = message_validator_ident(operation);
@@ -511,6 +511,15 @@ pub(super) fn arm(module: &Ident, operation: &OperationDef) -> TokenStream {
     let method = &operation.ident;
     let header_reads = header_in_reads(module, operation);
     let called = quote! { caught(move || svc.#method(ctx #(, #call)*)).await };
+    let held = held_bytes(framed);
+    let (declared, read) = if framed {
+        framed_payload_reader(module, operation)
+    } else {
+        (
+            TokenStream::new(),
+            quote! { read_tracked(&mut payload, |tracked| $crate::#module::#reader(tracked)) },
+        )
+    };
     let settled = match &operation.outcome {
         OperationOutcome::OneWay => quote! {
             if let ::core::result::Result::Err(panicked) = #called {
@@ -523,9 +532,10 @@ pub(super) fn arm(module: &Ident, operation: &OperationDef) -> TokenStream {
     };
     quote! {
         #wire => {
+            #declared
             // The message is read with no judgement of its own, and the validator answers next.
-            let mut payload = ::serde_json::Deserializer::from_slice(message.payload());
-            let received = match read_tracked(&mut payload, |tracked| $crate::#module::#reader(tracked))
+            let mut payload = ::serde_json::Deserializer::from_slice(message.#held());
+            let received = match #read
                 .and_then(|read| payload.end().map(|()| read).map_err(|error| Refusal {
                     path: ::std::string::String::new(),
                     error,
@@ -548,6 +558,49 @@ pub(super) fn arm(module: &Ident, operation: &OperationDef) -> TokenStream {
             #settled
         }
     }
+}
+
+/// The items and the expression an arm reads its message through where the bytes are a whole
+/// frame: the frame's `payload` alone, and the read, whose refusal names its field from the message
+/// down. A frame with no `payload` reads as one whose `payload` is `null`.
+fn framed_payload_reader(module: &Ident, operation: &OperationDef) -> (TokenStream, TokenStream) {
+    let message = message_alias_ident(operation);
+    let reader = message_reader_ident(operation);
+    (
+        quote! {
+            fn read_payload<'de, D>(deserializer: D) -> ::core::result::Result<::core::option::Option<$crate::#module::#message>, D::Error>
+            where
+                D: ::serde::Deserializer<'de>,
+            {
+                $crate::#module::#reader(deserializer).map(::core::option::Option::Some)
+            }
+            #[derive(::serde::Deserialize)]
+            struct Framed {
+                #[serde(default, deserialize_with = "read_payload")]
+                payload: ::core::option::Option<$crate::#module::#message>,
+            }
+        },
+        quote! {
+            read_tracked(&mut payload, |tracked| <Framed as ::serde::Deserialize>::deserialize(tracked))
+                .map_err(|refused| {
+                    let inner = refused.path.strip_prefix("payload").unwrap_or(&refused.path);
+                    Refusal {
+                        path: inner.strip_prefix('.').unwrap_or(inner).to_owned(),
+                        error: refused.error,
+                    }
+                })
+                .and_then(|framed| match framed.payload {
+                    ::core::option::Option::Some(carried) => ::core::result::Result::Ok(carried),
+                    ::core::option::Option::None => read_tracked(::serde_json::Value::Null, |tracked| $crate::#module::#reader(tracked)),
+                })
+        },
+    )
+}
+
+/// The field and the accessor `IncomingMessage` holds its bytes under: `frame` where they are a
+/// whole WebSocket frame, `payload` where they are the message alone.
+fn held_bytes(framed: bool) -> Ident {
+    format_ident!("{}", if framed { "frame" } else { "payload" })
 }
 
 /// What the implementation is handed after the context: the message itself where the operation
@@ -1090,7 +1143,7 @@ pub(super) fn declares_header_out(service: &ServiceDef) -> bool {
 pub(super) fn dispatcher_items(service: &ServiceDef) -> TokenStream {
     let types = dispatcher_types(service);
     let impls = dispatcher_impls(service);
-    let fns = dispatcher_fns(service);
+    let fns = dispatcher_fns(service, false);
     quote! {
         #types
         #impls
@@ -1103,7 +1156,7 @@ pub(super) fn dispatcher_items(service: &ServiceDef) -> TokenStream {
 pub(super) fn dispatcher_types(service: &ServiceDef) -> TokenStream {
     let contract = &service.ident;
     let module = module_ident(service);
-    let incoming = incoming_message(declares_header_in(service));
+    let incoming = incoming_message(declares_header_in(service), false);
     // `send` always stands here: this dispatcher's own `ReplyHandle` and `http_rest`'s implement
     // `Reply` by hand, and neither is generated conditionally on the service's own operations.
     let reply = reply_trait(contract, &module, true);
@@ -1125,17 +1178,17 @@ pub(super) fn dispatcher_types(service: &ServiceDef) -> TokenStream {
 /// `header_in` binding reads no header off an incoming message anywhere in its own dispatch, and
 /// an unread accessor over an unread field is `dead_code` in plenty of consumers' builds.
 pub(super) fn dispatcher_impls(service: &ServiceDef) -> TokenStream {
-    incoming_message_accessors(declares_header_in(service))
+    incoming_message_accessors(declares_header_in(service), false)
 }
 
 /// The readers an arm needs, and `dispatch` itself.
-pub(super) fn dispatcher_fns(service: &ServiceDef) -> TokenStream {
+pub(super) fn dispatcher_fns(service: &ServiceDef, framed: bool) -> TokenStream {
     let contract = &service.ident;
     let module = module_ident(service);
     let arms = service
         .operations
         .iter()
-        .map(|operation| arm(&module, operation));
+        .map(|operation| arm(&module, operation, framed));
     let dispatch_doc = format!(
         "Turns one incoming message into a call on a `{contract}` implementation, and settles \
          it.\n\n\
@@ -1553,49 +1606,88 @@ fn error_header_out_shape(operation: &OperationDef) -> Option<(Vec<String>, Type
 
 /// `IncomingMessage`: everything the dispatcher reads off the wire — the operation and the
 /// payload, plus the headers table it arrived beside where a `header_in` binding reads one.
-pub(super) fn incoming_message(declares_header_in: bool) -> TokenStream {
-    if declares_header_in {
-        quote! {
-            /// One message as the transport read it: the operation it names, the headers it
-            /// carried beside the payload, and the payload itself.
-            ///
-            /// The operation travels beside the payload rather than inside it — the
-            /// `operation-name` header on AMQP, the method name on gRPC, the path on HTTP — so no
-            /// message type has to reserve a key for routing. The headers are what a `header_in`
-            /// binding reads from.
-            ///
-            /// Built through [`new`](IncomingMessage::new) by whichever crate owns the bus, and
-            /// read through [`operation`](IncomingMessage::operation),
-            /// [`payload`](IncomingMessage::payload) and [`headers`](IncomingMessage::headers).
-            pub struct IncomingMessage {
-                headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
-                operation: ::std::string::String,
-                payload: ::std::vec::Vec<u8>,
-            }
-        }
+pub(super) fn incoming_message(declares_header_in: bool, framed: bool) -> TokenStream {
+    let held = held_bytes(framed);
+    let (bytes, read) = if framed {
+        (
+            "the whole frame, whose `payload` key holds the message",
+            "[`frame`](IncomingMessage::frame)",
+        )
     } else {
-        quote! {
-            /// One message as the transport read it: the operation it names, and the payload it
-            /// carries.
-            ///
-            /// The operation travels beside the payload rather than inside it — the
-            /// `operation-name` header on AMQP, the method name on gRPC, the path on HTTP — so no
-            /// message type has to reserve a key for routing.
-            ///
-            /// Built through [`new`](IncomingMessage::new) by whichever crate owns the bus, and
-            /// read through [`operation`](IncomingMessage::operation) and
-            /// [`payload`](IncomingMessage::payload).
-            pub struct IncomingMessage {
-                operation: ::std::string::String,
-                payload: ::std::vec::Vec<u8>,
-            }
+        (
+            "the payload it carries",
+            "[`payload`](IncomingMessage::payload)",
+        )
+    };
+    let (carries, headers_read, accessors, headers_field) = if declares_header_in {
+        (
+            format!(
+                "the operation it names, the headers it carried beside the payload, and {bytes}"
+            ),
+            " The headers are what a `header_in` binding reads from.",
+            format!(
+                "[`operation`](IncomingMessage::operation), {read} and \
+                 [`headers`](IncomingMessage::headers)"
+            ),
+            quote! {
+                headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
+            },
+        )
+    } else {
+        (
+            format!("the operation it names, and {bytes}"),
+            "",
+            format!("[`operation`](IncomingMessage::operation) and {read}"),
+            TokenStream::new(),
+        )
+    };
+    let doc = format!(
+        "One message as the transport read it: {carries}.\n\n\
+         The operation travels beside the payload rather than inside it — the `operation-name` \
+         header on AMQP, the method name on gRPC, the path on HTTP — so no message type has to \
+         reserve a key for routing.{headers_read}\n\n\
+         Built through [`new`](IncomingMessage::new) by whichever crate owns the bus, and read \
+         through {accessors}."
+    );
+    let fields = if framed {
+        quote! { #held: ::std::vec::Vec<u8>, #headers_field operation: ::std::string::String, }
+    } else {
+        quote! { #headers_field operation: ::std::string::String, #held: ::std::vec::Vec<u8>, }
+    };
+    quote! {
+        #[doc = #doc]
+        pub struct IncomingMessage {
+            #fields
         }
     }
 }
 
 /// How one delivery is built and read: the constructor a transport adapter calls per delivery, and
 /// the readers the arms go through.
-pub(super) fn incoming_message_accessors(declares_header_in: bool) -> TokenStream {
+pub(super) fn incoming_message_accessors(declares_header_in: bool, framed: bool) -> TokenStream {
+    let held = held_bytes(framed);
+    let held_accessor = if framed {
+        quote! {
+            /// The whole frame, whose `payload` key the dispatcher deserializes into the
+            /// operation's own message type.
+            pub fn frame(&self) -> &[u8] {
+                &self.frame
+            }
+        }
+    } else {
+        quote! {
+            /// The encoded message, which the dispatcher deserializes into the operation's own
+            /// message type.
+            pub fn payload(&self) -> &[u8] {
+                &self.payload
+            }
+        }
+    };
+    let (before, after) = if framed {
+        (held_accessor, TokenStream::new())
+    } else {
+        (TokenStream::new(), held_accessor)
+    };
     // `headers` is moved into `Self` where the field exists, so `new` never drops it and stays
     // `const`.
     let (bound, stored, constness) = if declares_header_in {
@@ -1614,16 +1706,17 @@ pub(super) fn incoming_message_accessors(declares_header_in: bool) -> TokenStrea
     });
     quote! {
         impl IncomingMessage {
+            #before
             #headers_accessor
 
             /// Binds the operation name and headers the transport read off the wire to the bytes
             /// beside them.
             pub #constness fn new(
                 operation: ::std::string::String,
-                payload: ::std::vec::Vec<u8>,
+                #held: ::std::vec::Vec<u8>,
                 #bound: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
             ) -> Self {
-                Self { #stored operation, payload }
+                Self { #stored operation, #held }
             }
 
             /// The wire name of the operation this message is for.
@@ -1631,11 +1724,7 @@ pub(super) fn incoming_message_accessors(declares_header_in: bool) -> TokenStrea
                 &self.operation
             }
 
-            /// The encoded message, which the dispatcher deserializes into the operation's own
-            /// message type.
-            pub fn payload(&self) -> &[u8] {
-                &self.payload
-            }
+            #after
         }
     }
 }
@@ -2281,57 +2370,48 @@ fn reply_handle_impls(module: &Ident) -> TokenStream {
     quote! {
         impl Reply for ReplyHandle<'_> {
             async fn fault(&self, fault: $crate::#module::ServiceFault) {
-                match ::serde_json::to_value(fault) {
-                    ::core::result::Result::Ok(fault) => {
-                        let framed = framed_fault(&fault);
-                        let (kind, body) = reply(&framed);
-                        self.publish(kind, &body, outgoing_headers(&framed, ::std::vec::Vec::new()))
-                            .await;
-                    }
-                    ::core::result::Result::Err(unserializable) => ::tracing::error!(
-                        error = %unserializable,
-                        "a service fault would not serialize; the caller is left without a reply",
-                    ),
-                }
+                self.publish(fault_reply(&fault), outgoing_headers(true, ::std::vec::Vec::new()))
+                    .await;
             }
 
-            async fn send<T>(&self, value: T, headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>)
+            async fn send<T, E>(
+                &self,
+                outcome: ::core::result::Result<T, E>,
+                headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
+            )
             where
                 T: ::serde::Serialize + ::core::marker::Send,
+                E: ::serde::Serialize + ::core::marker::Send,
             {
-                match ::serde_json::to_value(value) {
-                    ::core::result::Result::Ok(answered) => {
-                        let (kind, body) = reply(&answered);
-                        self.publish(kind, &body, outgoing_headers(&answered, headers))
-                            .await;
-                    }
-                    ::core::result::Result::Err(unserializable) => ::tracing::error!(
-                        error = %unserializable,
-                        "an answer would not serialize; the caller is left without a reply",
-                    ),
-                }
+                let framed = reply(&outcome);
+                let headers = outgoing_headers(outcome.is_err(), headers);
+                drop(outcome);
+                self.publish(framed, headers).await;
             }
         }
 
         impl ReplyHandle<'_> {
-            /// Publishes `body` to the reply queue, or to nowhere when the delivery named none,
-            /// under the `type` property `kind`, with `headers` as the basic-properties headers
-            /// table.
+            /// Publishes the body `framed` holds to the reply queue, or to nowhere when the
+            /// delivery named none, under the `type` property beside it, with `headers` as the
+            /// basic-properties headers table. A reply that did not serialize is logged, and the
+            /// caller is left without one.
             async fn publish(
                 &self,
-                kind: &str,
-                body: &::serde_json::Value,
+                framed: ::core::result::Result<(&'static str, ::std::vec::Vec<u8>), ::serde_json::Error>,
                 headers: ::lapin::types::FieldTable,
             ) {
-                let ::core::option::Option::Some(reply_to) = self.reply_to.clone() else {
-                    return;
-                };
-                let encoded = match ::serde_json::to_vec(body) {
-                    ::core::result::Result::Ok(encoded) => encoded,
+                let (kind, encoded) = match framed {
+                    ::core::result::Result::Ok(framed) => framed,
                     ::core::result::Result::Err(unserializable) => {
-                        ::tracing::error!(error = %unserializable, "a reply would not encode");
+                        ::tracing::error!(
+                            error = %unserializable,
+                            "an answer would not serialize; the caller is left without a reply",
+                        );
                         return;
                     }
+                };
+                let ::core::option::Option::Some(reply_to) = self.reply_to.clone() else {
+                    return;
                 };
                 let mut properties = ::lapin::BasicProperties::default()
                     .with_type(::lapin::types::ShortString::from(kind));
@@ -2388,16 +2468,16 @@ pub(super) fn reply_trait(contract: &Ident, module: &Ident, with_send: bool) -> 
     };
     let send = with_send.then(|| {
         quote! {
-            /// Answer with a value and the headers a `header_out` binding wrote beside it. The
-            /// transport serializes the value, which is why it is handed over rather than an
-            /// encoded buffer.
-            fn send<T>(
+            /// Answer with the outcome the operation declared, and the headers a `header_out` or
+            /// `error_header_out` binding wrote beside it. The transport writes it to the wire.
+            fn send<T, E>(
                 &self,
-                value: T,
+                outcome: ::core::result::Result<T, E>,
                 headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
             ) -> impl ::core::future::Future<Output = ()> + ::core::marker::Send
             where
-                T: ::serde::Serialize + ::core::marker::Send;
+                T: ::serde::Serialize + ::core::marker::Send,
+                E: ::serde::Serialize + ::core::marker::Send;
         }
     });
     quote! {
@@ -2491,8 +2571,8 @@ fn server_macro(service: &ServiceDef, transport: Transport, non_exhaustive: bool
     let context_impl = server_context_impl(non_exhaustive);
     let dispatch_impls = dispatcher_impls(service);
     let reply_impls = reply_handle_impls(&module);
-    let dispatch_fns = dispatcher_fns(service);
-    let framing_fns = wire_framing_fns();
+    let dispatch_fns = dispatcher_fns(service, false);
+    let framing_fns = wire_framing_fns(&module);
     let loop_fn = consumer_loop(contract);
     let loop_driver = consumer_loop_driver();
     let loop_helpers = consumer_loop_helpers();
@@ -2528,9 +2608,9 @@ pub(super) fn transport_trait(contract: &Ident) -> TokenStream {
         "What binds a `{contract}` client to a bus.\n\n\
          The operation name travels beside the payload rather than inside it, so no message type \
          has to reserve a key for routing. The payload is handed over as a value rather than as \
-         bytes, for the same reason `Reply::send` is: a transport merges its own fields — a \
-         correlation id, an error flag — into the object before serializing it, and neither is \
-         reachable behind an encoded buffer. `headers` carries one JSON-encoded entry per \
+         bytes, for the same reason `Reply::send` is handed one: the transport writes it to its own \
+         wire. What the transport adds, a correlation id or an error flag, travels in the headers \
+         or the properties of the message, never inside the payload. `headers` carries one JSON-encoded entry per \
          `header_in` binding a bound operation declared, and is empty for every other one — on \
          AMQP these ride the message's own basic-properties headers table, beside whatever the \
          transport merges in.\n\n\
@@ -2593,44 +2673,43 @@ fn wire_framing_consts() -> TokenStream {
 /// everything else rides beside it: which of the three it is in the AMQP `type` property, the
 /// correlation id in `correlation_id`, and `is_error` and every `header_out` value in the headers
 /// table.
-fn wire_framing_fns() -> TokenStream {
+fn wire_framing_fns(module: &Ident) -> TokenStream {
     quote! {
-        /// One answer, as the reply that carries it: the `type` property naming which of the three
-        /// it is, and the body.
-        pub fn reply(answered: &::serde_json::Value) -> (&'static str, ::serde_json::Value) {
-            let ::core::option::Option::Some(answered) = answered.as_object() else {
-                return (FAULT, unreadable("the service answered with no message"));
-            };
-            if answered.get("ok") == ::core::option::Option::Some(&::serde_json::Value::Bool(true)) {
-                return (
-                    RESPONSE,
-                    answered.get("value").cloned().unwrap_or(::serde_json::Value::Null),
-                );
-            }
-            let ::core::option::Option::Some(error) = answered.get("error") else {
-                return (FAULT, unreadable("the service answered with no error"));
-            };
-            match error.get("fault") {
-                ::core::option::Option::Some(fault)
-                    if error.get("isServiceFault") == ::core::option::Option::Some(&::serde_json::Value::Bool(true)) =>
-                {
-                    (FAULT, fault.clone())
-                }
-                _ => (ERROR, error.clone()),
-            }
+        /// One fault, as the reply that carries it: the `type` property and the body.
+        ///
+        /// # Errors
+        ///
+        /// Why the fault does not serialize.
+        pub fn fault_reply(
+            fault: &$crate::#module::ServiceFault,
+        ) -> ::core::result::Result<(&'static str, ::std::vec::Vec<u8>), ::serde_json::Error> {
+            ::serde_json::to_vec(fault).map(|body| (FAULT, body))
         }
 
-        /// A fault, framed the way a dispatcher frames one before it reaches a caller, so that a
-        /// defect and a declared error take the same path through [`reply`].
-        pub fn framed_fault(fault: &::serde_json::Value) -> ::serde_json::Value {
-            ::serde_json::json!({ "ok": false, "error": { "isServiceFault": true, "fault": fault } })
+        /// One answer, as the reply that carries it: the `type` property naming which of the two it
+        /// is, and the body.
+        ///
+        /// # Errors
+        ///
+        /// Why the answer does not serialize.
+        pub fn reply<T, E>(
+            outcome: &::core::result::Result<T, E>,
+        ) -> ::core::result::Result<(&'static str, ::std::vec::Vec<u8>), ::serde_json::Error>
+        where
+            T: ::serde::Serialize,
+            E: ::serde::Serialize,
+        {
+            match outcome {
+                ::core::result::Result::Ok(value) => ::serde_json::to_vec(value).map(|body| (RESPONSE, body)),
+                ::core::result::Result::Err(declared) => ::serde_json::to_vec(declared).map(|body| (ERROR, body)),
+            }
         }
 
         /// The headers table [`ReplyHandle`](reply_handle_impls)'s `fault` and `send` publish:
-        /// each `header_out` value as JSON text, plus `is_error` as the boolean `true` when
-        /// `answered`'s own `ok` is `false`.
+        /// each `header_out` value as JSON text, plus `is_error` as the boolean `true` when the
+        /// reply `failed`.
         pub fn outgoing_headers(
-            answered: &::serde_json::Value,
+            failed: bool,
             headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
         ) -> ::lapin::types::FieldTable {
             let mut table = ::lapin::types::FieldTable::default();
@@ -2640,19 +2719,13 @@ fn wire_framing_fns() -> TokenStream {
                     ::lapin::types::AMQPValue::LongString(::lapin::types::LongString::from(value)),
                 );
             }
-            if answered.get("ok") == ::core::option::Option::Some(&::serde_json::Value::Bool(false)) {
+            if failed {
                 table.insert(
                     ::lapin::types::ShortString::from(IS_ERROR_HEADER),
                     ::lapin::types::AMQPValue::Boolean(true),
                 );
             }
             table
-        }
-
-        /// The fault a reply carries when the dispatcher handed over something that is not an
-        /// envelope at all.
-        fn unreadable(detail: &str) -> ::serde_json::Value {
-            ::serde_json::json!({ "detail": detail, "kind": "undeserializable-payload" })
         }
     }
 }
