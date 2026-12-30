@@ -1,6 +1,6 @@
 [package]
 name = "tixschema"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 rust-version = "1.91.1"
 authors = ["Eduardo Burgos <eduardo@tixena.com>"]
@@ -20,53 +20,53 @@ features = ["web", "mobile", "mongo", "jiff"]
 proc-macro = true
 
 [dependencies]
-syn = { version = "3", features = ["full", "parsing", "extra-traits"] }
-quote = "1.0.35"
-proc-macro2 = "1.0.91"
-log = "0.4.4"
-regex = "1.10"
+syn = { version = "3.0.13", features = ["full", "parsing", "extra-traits"] }
+quote = "1.0.47"
+proc-macro2 = "1.0.113"
+log = "0.4.35"
+regex = "1.13.2"
 # The parser `regex::Regex::new` is built on: the `pattern` guard reads its AST. Capped below `0.9`
 # on purpose: the AST is matched exhaustively, so a new construct has to be classified.
-regex-syntax = "0.8"
+regex-syntax = "0.8.12"
 # Hashes the files of a skills folder at expansion; nothing of it reaches a consumer at run time.
-sha2 = "0.11.0"
+sha2 = "0.11.3"
 
 [dev-dependencies]
-mongodb = ">=3.7"
+mongodb = ">=3.10.2"
 # Test-only: the tests here bind the name `bson` to version 2, which the driver above is built for;
 # version 3 is built in `bson3/`. `chrono-0_4` is the feature its date hook sits behind.
-bson2 = { package = "bson", version = "2.15", features = ["chrono-0_4"] }
+bson2 = { package = "bson", version = "2.15.0", features = ["chrono-0_4"] }
 # Test-only: `rc` supplies serde's `Rc`/`Arc` impls, without which the wire criterion the
 # transparent-wrapper coverage rests on cannot be read off an `Rc`/`Arc` field at all.
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
-serde_path_to_error = "0.1"
-chrono = { version = ">=0.4.40", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.158"
+serde_path_to_error = "0.1.20"
+chrono = { version = ">=0.4.46", features = ["serde"] }
 # Test-only: the tests declare jiff's date and time types, and `as_number` writes jiff's millisecond
 # hook by the path `jiff::…`.
-jiff = { version = "1", features = ["serde"] }
+jiff = { version = "1.1.1", features = ["serde"] }
 # Test-only: the tests declare `IndexMap` and `IndexSet` fields. The `indexmap` feature below adds no
 # dependency: the generated code names the consumer's own.
-indexmap = { version = "2", features = ["serde"] }
-regex = ">=1.10"
+indexmap = { version = "2.15.0", features = ["serde"] }
+regex = ">=1.13.2"
 # Test-only: `span-locations` makes `Span::source_text()` work outside a real macro expansion,
 # which is how the unit tests assert that generated tokens are spanned on the user's source.
-proc-macro2 = { version = "1", features = ["span-locations"] }
+proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
 # A crate that invokes a transport's dispatcher macro names `tracing` in its own manifest; a
 # dev-dependency here because the tests invoke it.
-tracing = "0.1"
+tracing = "0.1.45"
 # A crate that invokes the `amqp_rpc` transport's server macro names these three in its own manifest.
 # Dev-only: tixschema stays a proc-macro crate with no runtime dependency.
-lapin = ">=4.10.0"
-tokio = { version = ">=1.53.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
-futures = ">=0.3.33"
+lapin = ">=4.13.1"
+tokio = { version = ">=1.55.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+futures = ">=0.3.34"
 # A crate that runs the `ws_rpc` transport's adapters over a real socket names these two. Dev-only,
 # as `lapin` above.
 axum = { version = "0.8.9", features = ["ws"] }
 tokio-tungstenite = "0.30.0"
 # Test-only: reads back the frontmatter a generated skill writes, as YAML, to hold it to the entry
 # the server lists for it.
-yaml_serde = "0.10"
+yaml_serde = "0.10.7"
 # Holds each crate of `tests/foundation_refusals/` to the errors rustc prints for it. An exact
 # version, the lock file being untracked: a release at least two weeks old when it was added.
 trybuild = "=1.0.121"
@@ -108,13 +108,13 @@ untagged_members_apart = { path = "tests/crates_apart/untagged_members_apart" }
 no_serde_json_apart = { path = "tests/crates_apart/no_serde_json_apart", features = ["reads"] }
 # The crate whose frontmatter `Value` the `arky` entry converts to and from; the tests convert
 # models through it.
-arky = "0.2"
+arky = "0.2.0"
 
 # Transitive dep floors — pinned to fix known vulnerabilities:
 # - bytes >=1.11.1: RUSTSEC-2026-0007 (integer overflow in BytesMut::reserve)
 # - time >=0.3.47: RUSTSEC-2026-0009 (DoS via stack exhaustion)
-bytes = ">=1.11.1"
-time = ">=0.3.47"
+bytes = ">=1.12.2"
+time = ">=0.3.55"
 
 # A strict consumer, linted under this package's own table: a library with models in a public
 # module and in a private one, and a binary with models of its own, each writing both support

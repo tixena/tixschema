@@ -34,25 +34,25 @@ arky = ["tixschema/arky"]
 tixschema = { path = "..", default-features = false }
 # `bson-3` in place of the driver's default `compat-3-0-0`, which turns `bson-2` on. `chrono-0_4` and
 # `jiff-0_2` are the features its date hooks sit behind.
-bson = { version = "3.1", features = ["serde", "chrono-0_4", "jiff-0_2"] }
-mongodb = { version = "3.9", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
+bson = { version = "3.1.0", features = ["serde", "chrono-0_4", "jiff-0_2"] }
+mongodb = { version = "3.10.2", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
 # As tixschema's own manifest lists them.
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
-chrono = { version = ">=0.4.40", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.158"
+chrono = { version = ">=0.4.46", features = ["serde"] }
 # jiff 0.2: bson 3.1 converts a `Timestamp` of that line alone (`FromJiff02Timestamp`). Named `jiff`,
 # as the `as_number` hook writes `jiff::fmt::serde::timestamp::millisecond::…`.
-jiff = { version = "0.2", features = ["serde"] }
+jiff = { version = "0.2.46", features = ["serde"] }
 # jiff 1, which bson 3.1 has no hook for: `tests/jiff_1_dates_bson3_tests.rs` stores its `Timestamp`.
-jiff-1 = { package = "jiff", version = "1", features = ["serde"] }
-indexmap = { version = "2", features = ["serde"] }
-regex = ">=1.10"
-tokio = { version = ">=1.53.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+jiff-1 = { package = "jiff", version = "1.1.1", features = ["serde"] }
+indexmap = { version = "2.15.0", features = ["serde"] }
+regex = ">=1.13.2"
+tokio = { version = ">=1.55.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 
 # Transitive dep floors, as tixschema's own manifest pins them: this package resolves into a lock
 # file of its own. `tests/mirrored_manifest_tests.rs` holds the two together.
-bytes = ">=1.11.1"
-time = ">=0.3.47"
+bytes = ">=1.12.2"
+time = ">=0.3.55"
 
 # tixschema's own table, entry for entry: the shared sources are linted at one level wherever they
 # are compiled. `tests/mirrored_manifest_tests.rs` holds the two tables together.

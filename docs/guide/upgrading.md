@@ -1,4 +1,4 @@
-#### From 0.7.2 to the next version
+#### From 0.7.2 to 0.7.3
 
 A service writes an answer, and a client a request, straight from its Rust type, and each side reads a message straight into it, with no `serde_json::Value` of the whole message between. Three rules meet a crate that writes a `Reply` of its own or places an `amqp_rpc` server:
 
@@ -10,7 +10,7 @@ A service writes an answer, and a client a request, straight from its Rust type,
   where
       T: Serialize + Send,
 
-  // next version
+  // 0.7.3
   async fn send<T, E>(&self, outcome: Result<T, E>, headers: Vec<(String, String)>)
   where
       T: Serialize + Send,
